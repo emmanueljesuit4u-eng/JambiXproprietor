@@ -104,6 +104,20 @@ service cloud.firestore {
              (!('activatedAt' in data) || (data.activatedAt is number));
     }
 
+    function isValidDateKey(key) {
+      return key is string && key.size() == 10 && key.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidDailyVisit(data) {
+      return data.keys().hasAll(['id', 'date', 'visits', 'lastVisitAt']) &&
+             data.keys().hasOnly(['id', 'date', 'visits', 'lastVisitAt']) &&
+             isValidDateKey(data.id) &&
+             isValidDateKey(data.date) &&
+             data.id == data.date &&
+             data.visits is number && data.visits >= 1 && data.visits <= 10000000 &&
+             data.lastVisitAt is number && data.lastVisitAt > 0;
+    }
+
     // Health check / connection test doc
     match /test/{docId} {
       allow read: if true;
@@ -186,6 +200,22 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isValidId(requestId) && isValidBasicActivationRequest(incoming()) && incoming().id == requestId;
       allow update: if isValidId(requestId) && isValidBasicActivationRequest(incoming()) && incoming().id == existing().id;
+      allow delete: if isAdmin();
+    }
+
+    // Daily Visits Counter (per calendar day YYYY-MM-DD)
+    match /dailyVisits/{dateKey} {
+      allow read: if true;
+      allow create: if isValidDateKey(dateKey) &&
+                       isValidDailyVisit(incoming()) &&
+                       incoming().id == dateKey &&
+                       incoming().visits == 1;
+      allow update: if isValidDateKey(dateKey) &&
+                       isValidDailyVisit(incoming()) &&
+                       incoming().id == existing().id &&
+                       incoming().date == existing().date &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['visits', 'lastVisitAt']) &&
+                       incoming().visits == existing().visits + 1;
       allow delete: if isAdmin();
     }
   }

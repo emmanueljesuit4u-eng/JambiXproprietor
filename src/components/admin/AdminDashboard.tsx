@@ -86,6 +86,11 @@ import {
   activateBasicStudentRequest,
   getActivationCountdown,
   ActivationCountdown,
+  DailyVisitData,
+  getTodayDateKey,
+  getDailyVisits,
+  recordDailyVisit,
+  subscribeToDailyVisits,
 } from '../../lib/firestoreService';
 import {
   SUBJECT_CONFIGS,
@@ -115,6 +120,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
   const [testResults, setTestResults] = useState<TestResultData[]>([]);
   const [activeSessions, setActiveSessions] = useState<ActiveSessionData[]>([]);
   const [basicRequests, setBasicRequests] = useState<BasicActivationRequestData[]>([]);
+  const [dailyVisits, setDailyVisits] = useState<DailyVisitData[]>([]);
+  const [isVisitsModalOpen, setIsVisitsModalOpen] = useState(false);
+  const [isRecordingVisit, setIsRecordingVisit] = useState(false);
   const [feedPosts, setFeedPosts] = useState<FeedPostData[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
@@ -341,14 +349,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     if (!isAuthorizedAdmin) return;
     setIsLoadingData(true);
     try {
-      const [usersData, activationsData, testsData] = await Promise.all([
+      const [usersData, activationsData, testsData, visitsData] = await Promise.all([
         getAllUsers(),
         getAllAccountActivations(),
         getAllTestResults(),
+        getDailyVisits(),
       ]);
       setStudents(usersData);
       setActivations(activationsData);
       setTestResults(testsData);
+      setDailyVisits(visitsData);
     } catch (err) {
       console.warn('Error loading admin dataset:', err);
     } finally {
@@ -418,6 +428,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     if (!isAuthorizedAdmin) return;
     const unsub = subscribeToBasicActivationRequests((requests) => {
       setBasicRequests(requests);
+    });
+    return () => unsub();
+  }, [isAuthorizedAdmin]);
+
+  // Subscribe to real-time Daily Visits tracking (auto-updates today's visits)
+  useEffect(() => {
+    if (!isAuthorizedAdmin) return;
+    const unsub = subscribeToDailyVisits((visits) => {
+      setDailyVisits(visits);
     });
     return () => unsub();
   }, [isAuthorizedAdmin]);
@@ -742,6 +761,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
   const totalRevenueNgn = activatedCount * 500;
   const totalTestsCount = testResults.length;
   const liveOnlineCount = Math.max(activeSessions.length, 1);
+  const todayDateKey = getTodayDateKey(new Date(nowTs));
+  const todayVisitRecord = dailyVisits.find((d) => d.date === todayDateKey || d.id === todayDateKey);
+  const todayVisitsCount = todayVisitRecord?.visits ?? 0;
+  const totalRecordedVisits = dailyVisits.reduce((acc, d) => acc + (d.visits || 0), 0);
+  const avgVisitsPerDay = dailyVisits.length > 0
+    ? Math.round(totalRecordedVisits / dailyVisits.length)
+    : todayVisitsCount;
+
+  const handleRecordVisitNow = async () => {
+    setIsRecordingVisit(true);
+    try {
+      await recordDailyVisit();
+      setActionFeedback(`Recorded visit for today (${todayDateKey})`);
+      setTimeout(() => setActionFeedback(null), 3000);
+    } finally {
+      setIsRecordingVisit(false);
+    }
+  };
   const averageScore = totalTestsCount > 0
     ? Math.round(testResults.reduce((acc, t) => acc + (t.score / (t.totalQuestions || 1)) * 400, 0) / totalTestsCount)
     : 248;
@@ -1339,19 +1376,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
             </span>
           </div>
 
-          {/* Card 6: Past Questions Bank */}
-          <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
-            <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
-              <span className="text-[11px] font-bold uppercase tracking-wider">UTME Vault</span>
-              <BookOpen className="w-4 h-4 text-indigo-600" />
+          {/* Card 6: Daily Visits Tracker Button */}
+          <button
+            type="button"
+            onClick={() => setIsVisitsModalOpen(true)}
+            className="p-4 text-left bg-indigo-50/50 dark:bg-indigo-950/20 rounded-2xl border border-indigo-500/40 dark:border-indigo-500/30 shadow-2xs space-y-1 cursor-pointer hover:border-indigo-500 transition-all group"
+          >
+            <div className="flex items-center justify-between text-indigo-700 dark:text-indigo-300">
+              <span className="text-[11px] font-bold uppercase tracking-wider">Visits / Day</span>
+              <Eye className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
             </div>
-            <div className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
-              49 Years
+            <div className="text-2xl sm:text-3xl font-black text-indigo-600 dark:text-indigo-400 flex items-baseline gap-2">
+              <span>{todayVisitsCount.toLocaleString()}</span>
+              <span className="text-[11px] font-bold text-indigo-700/60 dark:text-indigo-300/60">today</span>
             </div>
-            <span className="text-[11px] text-slate-500">
-              1978 – 2026 illustrated archive
+            <span className="text-[11px] text-indigo-700 dark:text-indigo-300 font-semibold flex items-center gap-1 group-hover:underline">
+              <Calendar className="w-3 h-3 shrink-0" /> Avg {avgVisitsPerDay.toLocaleString()}/day · Log &rarr;
             </span>
-          </div>
+          </button>
         </section>
 
         {/* Tab Navigation Navigation */}
@@ -2435,6 +2477,153 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
           </div>
         )}
       </main>
+
+      {/* Daily Visits History Modal */}
+      {isVisitsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsVisitsModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-indigo-600" />
+                  <span>Daily Visits Tracker</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                    Live Sync
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Automatically records every visit per calendar day, including today ({todayDateKey}).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsVisitsModalOpen(false)}
+                className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Close daily visits modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              {/* Summary Strip */}
+              <div className="grid grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 block">
+                    Today ({todayDateKey})
+                  </span>
+                  <span className="text-2xl font-black text-indigo-700 dark:text-indigo-300">
+                    {todayVisitsCount.toLocaleString()}
+                  </span>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Avg Visits / Day
+                  </span>
+                  <span className="text-2xl font-black text-slate-900 dark:text-white">
+                    {avgVisitsPerDay.toLocaleString()}
+                  </span>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Total Visits ({dailyVisits.length}d)
+                  </span>
+                  <span className="text-2xl font-black text-slate-900 dark:text-white">
+                    {totalRecordedVisits.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  Visits Breakdown by Day
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRecordVisitNow}
+                  disabled={isRecordingVisit}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                >
+                  {isRecordingVisit ? 'Recording...' : '+ Record Visit Today'}
+                </button>
+              </div>
+
+              {/* Daily Table */}
+              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-2.5 px-3 font-semibold">Date</th>
+                      <th className="py-2.5 px-3 font-semibold">Visits</th>
+                      <th className="py-2.5 px-3 font-semibold">Activity Share</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Last Visit</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {dailyVisits.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-8 text-center text-slate-400">
+                          No visits recorded yet today.
+                        </td>
+                      </tr>
+                    ) : (
+                      (() => {
+                        const maxVisits = Math.max(...dailyVisits.map((d) => d.visits || 0), 1);
+                        return dailyVisits.map((day) => {
+                          const isToday = day.date === todayDateKey;
+                          const pct = Math.max(4, Math.round(((day.visits || 0) / maxVisits) * 100));
+                          return (
+                            <tr
+                              key={day.id}
+                              className={isToday ? 'bg-indigo-50/40 dark:bg-indigo-950/20' : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/40'}
+                            >
+                              <td className="py-2.5 px-3 font-mono font-bold text-slate-900 dark:text-white">
+                                <div className="flex items-center gap-2">
+                                  <span>{day.date}</span>
+                                  {isToday && (
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-sans font-bold">
+                                      TODAY
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 font-black text-indigo-700 dark:text-indigo-300">
+                                {(day.visits || 0).toLocaleString()}
+                              </td>
+                              <td className="py-2.5 px-3 w-40">
+                                <div className="h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                                  <div
+                                    className="h-full bg-indigo-600 rounded-full"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3 text-right text-slate-500">
+                                {day.lastVisitAt
+                                  ? new Date(day.lastVisitAt).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })
+                                  : '—'}
+                              </td>
+                            </tr>
+                          );
+                        });
+                      })()
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -393,6 +393,34 @@
         }
       },
       "required": ["id", "studentName", "studentEmail", "status", "submittedAt"]
+    },
+    "DailyVisit": {
+      "title": "DailyVisit",
+      "description": "Daily visit counter tracking total app visits per calendar day",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Calendar date key in YYYY-MM-DD format matching document ID",
+          "maxLength": 32,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "date": {
+          "type": "string",
+          "description": "Calendar date string in YYYY-MM-DD format",
+          "maxLength": 32,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "visits": {
+          "type": "number",
+          "description": "Total number of visits recorded on this day"
+        },
+        "lastVisitAt": {
+          "type": "number",
+          "description": "Epoch timestamp in milliseconds of the most recent visit on this day"
+        }
+      },
+      "required": ["id", "date", "visits", "lastVisitAt"]
     }
   },
   "firestore": {
@@ -423,6 +451,10 @@
     "/basicActivationRequests/{requestId}": {
       "schema": "BasicActivationRequest",
       "description": "Basic account activation requests sent by students from the Student Dashboard Basic tab"
+    },
+    "/dailyVisits/{dateKey}": {
+      "schema": "DailyVisit",
+      "description": "Daily visit counts per calendar day for Admin Dashboard traffic tracking"
     }
   }
 }

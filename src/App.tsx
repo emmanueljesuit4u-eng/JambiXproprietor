@@ -10,6 +10,9 @@ import { NetworkProvider } from './context/NetworkContext';
 import { ActivationProvider } from './context/ActivationContext';
 import { AuthContainer } from './components/auth/AuthContainer';
 import { AdminDashboard } from './components/admin/AdminDashboard';
+import { recordDailyVisit, getTodayDateKey } from './lib/firestoreService';
+
+let recordedVisitDateKey: string | null = null;
 
 export default function App() {
   const [currentPath, setCurrentPath] = useState<string>(() => {
@@ -23,6 +26,21 @@ export default function App() {
     }
     return '/admin/signup';
   });
+
+  useEffect(() => {
+    const recordIfNeeded = () => {
+      const todayKey = getTodayDateKey();
+      if (recordedVisitDateKey !== todayKey) {
+        recordedVisitDateKey = todayKey;
+        recordDailyVisit();
+      }
+    };
+
+    recordIfNeeded();
+    // Check once per minute in case the user remains active across midnight
+    const midnightCheck = setInterval(recordIfNeeded, 60000);
+    return () => clearInterval(midnightCheck);
+  }, []);
 
   useEffect(() => {
     const handleLocationChange = () => {

@@ -1006,3 +1006,103 @@ export async function activateBasicStudentRequest(
     activate ? 'BASIC-ACTIVATION-GRANT' : 'DEACTIVATED-BY-ADMIN'
   );
 }
+
+// ==========================================
+// 8. Daily Visits Tracking (Visits / Day)
+// ==========================================
+
+export interface DailyVisitData {
+  id: string;
+  date: string;
+  visits: number;
+  lastVisitAt: number;
+}
+
+/**
+ * Returns a local calendar date key in YYYY-MM-DD format
+ */
+export function getTodayDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Atomically records a visit for today's date in Firestore (/dailyVisits/{YYYY-MM-DD})
+ */
+export async function recordDailyVisit(date: Date = new Date()): Promise<string | null> {
+  const dateKey = getTodayDateKey(date);
+  const path = `dailyVisits/${dateKey}`;
+  try {
+    const visitRef = doc(db, 'dailyVisits', dateKey);
+    await setDoc(
+      visitRef,
+      {
+        id: dateKey,
+        date: dateKey,
+        visits: increment(1),
+        lastVisitAt: Date.now(),
+      },
+      { merge: true }
+    );
+    return dateKey;
+  } catch (error) {
+    if (isOfflineError(error)) {
+      console.warn('Firestore recordDailyVisit: queued offline.');
+      return null;
+    }
+    try {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } catch (e) {
+      console.warn('recordDailyVisit note:', e);
+    }
+    return null;
+  }
+}
+
+/**
+ * Fetches recorded daily visit counts (newest day first)
+ */
+export async function getDailyVisits(): Promise<DailyVisitData[]> {
+  try {
+    const q = query(collection(db, 'dailyVisits'), limit(365));
+    const snapshot = await getDocs(q);
+    const list = snapshot.docs.map((d) => d.data() as DailyVisitData);
+    list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    return list;
+  } catch (error) {
+    if (!isOfflineError(error)) {
+      console.warn('getDailyVisits note:', error);
+    }
+    return [];
+  }
+}
+
+/**
+ * Real-time listener for daily visits across all days (live updates today's visits immediately)
+ */
+export function subscribeToDailyVisits(
+  callback: (visits: DailyVisitData[]) => void
+): () => void {
+  try {
+    const q = query(collection(db, 'dailyVisits'), limit(365));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => d.data() as DailyVisitData);
+        list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+        callback(list);
+      },
+      (error) => {
+        if (!isOfflineError(error)) {
+          console.warn('subscribeToDailyVisits error:', error);
+        }
+      }
+    );
+  } catch (err) {
+    console.warn('subscribeToDailyVisits setup note:', err);
+    return () => {};
+  }
+}
+
