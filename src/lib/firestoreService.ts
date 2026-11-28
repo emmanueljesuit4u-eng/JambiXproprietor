@@ -563,9 +563,9 @@ export async function getAllUsers(): Promise<UserProfileData[]> {
  */
 export async function getAllAccountActivations(): Promise<AccountActivationData[]> {
   try {
-    const q = query(collection(db, 'accountActivations'), limit(300));
+    const q = query(collection(db, 'accountActivations'), limit(2000));
     const snapshot = await getDocs(q);
-    return snapshot.docs.map((d) => d.data() as AccountActivationData);
+    return snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as AccountActivationData);
   } catch (error) {
     console.warn('getAllAccountActivations note:', error);
     return [];
@@ -639,12 +639,12 @@ export async function adminToggleActivation(
  */
 export async function getAllTestResults(): Promise<TestResultData[]> {
   try {
-    const q = query(collection(db, 'testResults'), limit(1000));
+    const q = query(collection(db, 'testResults'), limit(2000));
     const snapshot = await getDocs(q);
-    const tests = snapshot.docs.map((d) => d.data() as TestResultData);
+    const tests = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as TestResultData);
     tests.sort((a, b) => {
-      const aTime = (a.createdAt as any)?.toMillis ? (a.createdAt as any).toMillis() : (a.createdAt as any)?.seconds ? (a.createdAt as any).seconds * 1000 : (parseInt(a.id.replace(/\D/g, '')) || 0);
-      const bTime = (b.createdAt as any)?.toMillis ? (b.createdAt as any).toMillis() : (b.createdAt as any)?.seconds ? (b.createdAt as any).seconds * 1000 : (parseInt(b.id.replace(/\D/g, '')) || 0);
+      const aTime = extractTimestampMs(a as Record<string, any>, a.id);
+      const bTime = extractTimestampMs(b as Record<string, any>, b.id);
       return bTime - aTime;
     });
     return tests;
@@ -661,14 +661,14 @@ export function subscribeToTestResults(
   callback: (tests: TestResultData[]) => void
 ): () => void {
   try {
-    const q = query(collection(db, 'testResults'), limit(1000));
+    const q = query(collection(db, 'testResults'), limit(2000));
     return onSnapshot(
       q,
       (snapshot) => {
-        const tests = snapshot.docs.map((d) => d.data() as TestResultData);
+        const tests = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as TestResultData);
         tests.sort((a, b) => {
-          const aTime = (a.createdAt as any)?.toMillis ? (a.createdAt as any).toMillis() : (a.createdAt as any)?.seconds ? (a.createdAt as any).seconds * 1000 : (parseInt(a.id.replace(/\D/g, '')) || 0);
-          const bTime = (b.createdAt as any)?.toMillis ? (b.createdAt as any).toMillis() : (b.createdAt as any)?.seconds ? (b.createdAt as any).seconds * 1000 : (parseInt(b.id.replace(/\D/g, '')) || 0);
+          const aTime = extractTimestampMs(a as Record<string, any>, a.id);
+          const bTime = extractTimestampMs(b as Record<string, any>, b.id);
           return bTime - aTime;
         });
         callback(tests);
@@ -690,11 +690,11 @@ export function subscribeToAccountActivations(
   callback: (activations: AccountActivationData[]) => void
 ): () => void {
   try {
-    const q = query(collection(db, 'accountActivations'), limit(300));
+    const q = query(collection(db, 'accountActivations'), limit(2000));
     return onSnapshot(
       q,
       (snapshot) => {
-        const activations = snapshot.docs.map((d) => d.data() as AccountActivationData);
+        const activations = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as AccountActivationData);
         activations.sort((a, b) => (b.registeredAt || 0) - (a.registeredAt || 0));
         callback(activations);
       },
@@ -715,11 +715,11 @@ export function subscribeToUsers(
   callback: (users: UserProfileData[]) => void
 ): () => void {
   try {
-    const q = query(collection(db, 'users'), limit(500));
+    const q = query(collection(db, 'users'), limit(1000));
     return onSnapshot(
       q,
       (snapshot) => {
-        const users = snapshot.docs.map((d) => d.data() as UserProfileData);
+        const users = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }) as UserProfileData);
         callback(users);
       },
       (error) => {
@@ -1129,14 +1129,12 @@ export function subscribeToDailyVisits(
 
 export interface UniportBasicDrillSession {
   id: string;
-  sourceCollection: string;
   studentName: string;
   studentEmail: string;
   userId: string;
   testTitle: string;
   testType: string;
   subject?: string;
-  department?: string;
   score: number;
   totalQuestions: number;
   percentage: number;
@@ -1151,28 +1149,7 @@ export interface UniportBasicDrillSession {
     percentage?: number;
     bookTitle?: string;
   }>;
-  matchReason: 'dedicated_collection' | 'uniport_basic_drill' | 'basic_activated_student';
 }
-
-export const UNIPORT_DRILL_COLLECTIONS = [
-  'uniportBasicDrills',
-  'uniportBasicTestDrills',
-  'uniportBasicResults',
-  'uniportBasicTestResults',
-  'uniportDrills',
-  'uniportResults',
-  'basicTestDrills',
-  'basicDrillResults',
-  'basicTestResults',
-  'basicResults',
-  'basicDrills',
-  'drillResults',
-  'uniport_basic_drills',
-  'uniport_basic_results',
-  'basic_drill_results',
-  'basic_test_results',
-  'basic_results',
-] as const;
 
 export function extractTimestampMs(raw: Record<string, any>, fallbackId?: string): number {
   const candidates = [
@@ -1209,48 +1186,61 @@ export function extractTimestampMs(raw: Record<string, any>, fallbackId?: string
   return 0;
 }
 
-export function isUniportBasicDrillRecord(raw: Record<string, any>): boolean {
-  const fields = [
+export function isUniportBasicDrillTest(raw: Record<string, any>): boolean {
+  const testType = String(raw.testType || raw.mode || raw.category || raw.program || '')
+    .toLowerCase()
+    .trim();
+  const titleAndContext = [
     raw.testTitle,
-    raw.title,
     raw.drillTitle,
     raw.examTitle,
-    raw.testType,
-    raw.mode,
-    raw.subject,
+    raw.title,
     raw.course,
+    raw.subject,
     raw.department,
-    raw.program,
     raw.category,
+    raw.program,
   ]
     .filter(Boolean)
-    .map((v) => String(v))
-    .join(' ');
+    .join(' ')
+    .toLowerCase();
 
-  return /\b(uniport|basic|drill|pre-?degree|basic\s*studies|fsb|ges\s*\d+|gst\s*\d+|chm\s*\d+|phy\s*\d+|mth\s*\d+)\b/i.test(
-    fields
+  return (
+    testType === 'uniport_basic_drill' ||
+    testType.includes('uniport') ||
+    testType.includes('basic') ||
+    titleAndContext.includes('uniport') ||
+    /\bbasic\b/.test(titleAndContext)
   );
 }
 
 export function normalizeUniportBasicDrillDoc(
   docId: string,
   raw: Record<string, any>,
-  sourceCollection: string,
-  matchReason: UniportBasicDrillSession['matchReason']
+  fallbackStudentName?: string,
+  fallbackStudentEmail?: string
 ): UniportBasicDrillSession {
   const email = String(
-    raw.studentEmail || raw.userEmail || raw.email || ''
+    raw.studentEmail || raw.userEmail || raw.email || fallbackStudentEmail || ''
   )
     .trim()
     .toLowerCase();
-  const name = String(
+  const rawName = String(
     raw.studentName ||
       raw.candidateName ||
       raw.userName ||
       raw.fullName ||
       raw.name ||
-      (email ? email.split('@')[0] : 'Candidate')
+      ''
   ).trim();
+  const name =
+    rawName && rawName.toLowerCase() !== 'candidate'
+      ? rawName
+      : fallbackStudentName && fallbackStudentName.toLowerCase() !== 'candidate'
+      ? fallbackStudentName
+      : email
+      ? email.split('@')[0]
+      : 'Candidate';
   const title = String(
     raw.testTitle ||
       raw.drillTitle ||
@@ -1280,14 +1270,12 @@ export function normalizeUniportBasicDrillDoc(
 
   return {
     id: String(raw.id || docId),
-    sourceCollection,
     studentName: name || 'Candidate',
     studentEmail: email,
     userId: String(raw.userId || raw.uid || email || docId),
     testTitle: title,
     testType,
     subject: raw.subject || raw.course || undefined,
-    department: raw.department || raw.faculty || undefined,
     score: Number.isFinite(score) ? score : 0,
     totalQuestions: safeTotal,
     percentage: Number.isFinite(percentage) ? percentage : 0,
@@ -1295,94 +1283,8 @@ export function normalizeUniportBasicDrillDoc(
     timeSpentSeconds: Number.isFinite(timeSpentSeconds) ? timeSpentSeconds : 0,
     createdAtMs: extractTimestampMs(raw, String(raw.id || docId)),
     subjectScores: Array.isArray(raw.subjectScores) ? raw.subjectScores : undefined,
-    matchReason,
   };
 }
 
-/**
- * Fetches existing UNIPORT Basic Test Drills across dedicated Firestore collections
- * (silently skips collections that do not exist or are restricted).
- */
-export async function getUniportBasicDrills(): Promise<UniportBasicDrillSession[]> {
-  const results = await Promise.all(
-    UNIPORT_DRILL_COLLECTIONS.map(async (colName) => {
-      try {
-        const snap = await getDocs(query(collection(db, colName), limit(500)));
-        return snap.docs.map((d) =>
-          normalizeUniportBasicDrillDoc(
-            d.id,
-            d.data() as Record<string, any>,
-            colName,
-            'dedicated_collection'
-          )
-        );
-      } catch {
-        return [] as UniportBasicDrillSession[];
-      }
-    })
-  );
-
-  const byId = new Map<string, UniportBasicDrillSession>();
-  results.flat().forEach((item) => {
-    byId.set(`${item.sourceCollection}:${item.id}`, item);
-  });
-
-  return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
-}
-
-/**
- * Real-time subscription across dedicated UNIPORT Basic Test Drill collections
- * so past sessions and every future session stream in automatically.
- */
-export function subscribeToUniportBasicDrills(
-  callback: (sessions: UniportBasicDrillSession[]) => void
-): () => void {
-  const byCollection = new Map<string, UniportBasicDrillSession[]>();
-
-  const emitMerged = () => {
-    const merged: UniportBasicDrillSession[] = [];
-    byCollection.forEach((list) => {
-      merged.push(...list);
-    });
-    merged.sort((a, b) => b.createdAtMs - a.createdAtMs);
-    callback(merged);
-  };
-
-  const unsubscribers = UNIPORT_DRILL_COLLECTIONS.map((colName) => {
-    try {
-      const q = query(collection(db, colName), limit(500));
-      return onSnapshot(
-        q,
-        (snapshot) => {
-          const docs = snapshot.docs.map((d) =>
-            normalizeUniportBasicDrillDoc(
-              d.id,
-              d.data() as Record<string, any>,
-              colName,
-              'dedicated_collection'
-            )
-          );
-          byCollection.set(colName, docs);
-          emitMerged();
-        },
-        () => {
-          // Silently ignore collections not enabled in Firestore rules
-        }
-      );
-    } catch {
-      return () => {};
-    }
-  });
-
-  return () => {
-    unsubscribers.forEach((u) => {
-      try {
-        u();
-      } catch {
-        // noop
-      }
-    });
-  };
-}
 
 
