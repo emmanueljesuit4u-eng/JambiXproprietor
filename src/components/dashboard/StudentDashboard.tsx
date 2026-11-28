@@ -1641,7 +1641,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                     {isBasicUnlocked ? (
                       <button
                         type="button"
-                        onClick={() => handleLaunchTest('Basic Account: JAMB UTME Full CBT Simulation', 'jamb')}
+                        onClick={() => handleLaunchTest('UNIPORT Basic Test Drill: JAMB UTME CBT Simulation', 'uniport_basic_drill')}
                         className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
                       >
                         <Unlock className="w-4 h-4" />

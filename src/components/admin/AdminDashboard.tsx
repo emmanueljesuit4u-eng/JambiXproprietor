@@ -91,6 +91,11 @@ import {
   getDailyVisits,
   recordDailyVisit,
   subscribeToDailyVisits,
+  UniportBasicDrillSession,
+  getUniportBasicDrills,
+  subscribeToUniportBasicDrills,
+  isUniportBasicDrillRecord,
+  normalizeUniportBasicDrillDoc,
 } from '../../lib/firestoreService';
 import {
   SUBJECT_CONFIGS,
@@ -111,7 +116,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
 
   // Active Admin Tabs
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'sessions' | 'basicRequests' | 'students' | 'tests' | 'questions' | 'feed' | 'security'
+    'overview' | 'sessions' | 'uniportDrills' | 'students' | 'tests' | 'questions' | 'feed' | 'security'
   >('overview');
 
   // Data states
@@ -120,6 +125,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
   const [testResults, setTestResults] = useState<TestResultData[]>([]);
   const [activeSessions, setActiveSessions] = useState<ActiveSessionData[]>([]);
   const [basicRequests, setBasicRequests] = useState<BasicActivationRequestData[]>([]);
+  const [dedicatedUniportDrills, setDedicatedUniportDrills] = useState<UniportBasicDrillSession[]>([]);
   const [dailyVisits, setDailyVisits] = useState<DailyVisitData[]>([]);
   const [isVisitsModalOpen, setIsVisitsModalOpen] = useState(false);
   const [isRecordingVisit, setIsRecordingVisit] = useState(false);
@@ -133,8 +139,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
   const [searchTest, setSearchTest] = useState('');
   const [searchSession, setSearchSession] = useState('');
   const [sessionFilter, setSessionFilter] = useState<'all' | 'mobile' | 'desktop' | 'cbt'>('all');
-  const [searchBasicRequest, setSearchBasicRequest] = useState('');
-  const [activatingRequestId, setActivatingRequestId] = useState<string | null>(null);
+  const [searchUniportDrill, setSearchUniportDrill] = useState('');
+  const [uniportDrillFilter, setUniportDrillFilter] = useState<'all' | 'drills_only' | 'today'>('all');
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const autoLockedEmailsRef = React.useRef<Set<string>>(new Set());
   const [isSimulatingTest, setIsSimulatingTest] = useState(false);
@@ -349,16 +355,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     if (!isAuthorizedAdmin) return;
     setIsLoadingData(true);
     try {
-      const [usersData, activationsData, testsData, visitsData] = await Promise.all([
+      const [usersData, activationsData, testsData, visitsData, drillsData] = await Promise.all([
         getAllUsers(),
         getAllAccountActivations(),
         getAllTestResults(),
         getDailyVisits(),
+        getUniportBasicDrills(),
       ]);
       setStudents(usersData);
       setActivations(activationsData);
       setTestResults(testsData);
       setDailyVisits(visitsData);
+      setDedicatedUniportDrills(drillsData);
     } catch (err) {
       console.warn('Error loading admin dataset:', err);
     } finally {
@@ -437,6 +445,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     if (!isAuthorizedAdmin) return;
     const unsub = subscribeToDailyVisits((visits) => {
       setDailyVisits(visits);
+    });
+    return () => unsub();
+  }, [isAuthorizedAdmin]);
+
+  // Subscribe to real-time UNIPORT Basic Test Drills (past & upcoming sessions)
+  useEffect(() => {
+    if (!isAuthorizedAdmin) return;
+    const unsub = subscribeToUniportBasicDrills((drills) => {
+      setDedicatedUniportDrills(drills);
     });
     return () => unsub();
   }, [isAuthorizedAdmin]);
@@ -729,8 +746,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
       if (!searchTest.trim()) return true;
       const q = searchTest.toLowerCase().trim();
       const matchTitle = (t.testTitle || '').toLowerCase().includes(q);
-      const matchName = (t.studentName || '').toLowerCase().includes(q);
-      const matchEmail = (t.studentEmail || '').toLowerCase().includes(q);
+      const matchName = (t.studentName || t.candidateName || '').toLowerCase().includes(q);
+      const matchEmail = (t.studentEmail || t.userEmail || '').toLowerCase().includes(q);
       const matchUser = (t.userId || '').toLowerCase().includes(q);
       return matchTitle || matchName || matchEmail || matchUser;
     });
@@ -802,39 +819,96 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     }
   };
 
-  // Filtered Basic Activation Requests
-  const filteredBasicRequests = useMemo(() => {
-    if (!searchBasicRequest.trim()) return basicRequests;
-    const q = searchBasicRequest.toLowerCase().trim();
-    return basicRequests.filter(
-      (r) =>
-        (r.studentName || '').toLowerCase().includes(q) ||
-        (r.studentEmail || '').toLowerCase().includes(q)
-    );
-  }, [basicRequests, searchBasicRequest]);
+  // Unified live list of UNIPORT Basic Test Drill sessions (past & future)
+  const uniportDrillSessions = useMemo(() => {
+    const basicActivatedEmails = new Set<string>();
+    activations.forEach((a) => {
+      if (a.isActivated && a.email) {
+        basicActivatedEmails.add(a.email.toLowerCase().trim());
+      }
+    });
+    basicRequests.forEach((r) => {
+      if (r.studentEmail) {
+        basicActivatedEmails.add(r.studentEmail.toLowerCase().trim());
+      }
+    });
 
-  const pendingBasicCount = basicRequests.filter((r) => {
-    if (r.status !== 'activated') return true;
-    return getActivationCountdown(r.activatedAt, nowTs).isExpired;
-  }).length;
+    const dedup = new Map<string, UniportBasicDrillSession>();
 
-  const handleActivateBasicRequest = async (req: BasicActivationRequestData, activate: boolean = true) => {
-    setActivatingRequestId(req.id);
-    try {
-      await activateBasicStudentRequest(req, activate);
-      setActionFeedback(
-        activate
-          ? `✓ Account activated for ${req.studentName} (${req.studentEmail})`
-          : `Account deactivated for ${req.studentName}`
-      );
-      setTimeout(() => setActionFeedback(null), 4000);
-      await loadAdminData();
-    } catch (err) {
-      console.error('Failed to update basic request:', err);
-    } finally {
-      setActivatingRequestId(null);
-    }
-  };
+    // 1. Sessions from dedicated UNIPORT / Basic drill collections
+    dedicatedUniportDrills.forEach((session) => {
+      dedup.set(session.id, session);
+    });
+
+    // 2. Sessions from testResults matching UNIPORT Basic Drills or taken by Basic-activated students
+    testResults.forEach((t) => {
+      const email = String(t.studentEmail || t.userEmail || '').toLowerCase().trim();
+      const isTaggedDrill = isUniportBasicDrillRecord(t as Record<string, any>);
+      const isByBasicStudent = Boolean(email && basicActivatedEmails.has(email));
+
+      if (isTaggedDrill || isByBasicStudent) {
+        if (!dedup.has(t.id)) {
+          dedup.set(
+            t.id,
+            normalizeUniportBasicDrillDoc(
+              t.id,
+              t as Record<string, any>,
+              'testResults',
+              isTaggedDrill ? 'uniport_basic_drill' : 'basic_activated_student'
+            )
+          );
+        }
+      }
+    });
+
+    return Array.from(dedup.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [dedicatedUniportDrills, testResults, activations, basicRequests]);
+
+  const uniportDrillsTodayCount = useMemo(() => {
+    return uniportDrillSessions.filter(
+      (s) => s.createdAtMs > 0 && getTodayDateKey(new Date(s.createdAtMs)) === todayDateKey
+    ).length;
+  }, [uniportDrillSessions, todayDateKey]);
+
+  const uniportUniqueCandidatesCount = useMemo(() => {
+    const set = new Set<string>();
+    uniportDrillSessions.forEach((s) => {
+      const key = (s.studentEmail || s.userId || s.studentName || '').toLowerCase().trim();
+      if (key) set.add(key);
+    });
+    return set.size;
+  }, [uniportDrillSessions]);
+
+  const uniportAvgPercentage = useMemo(() => {
+    if (uniportDrillSessions.length === 0) return 0;
+    const sum = uniportDrillSessions.reduce((acc, s) => acc + (s.percentage || 0), 0);
+    return Math.round(sum / uniportDrillSessions.length);
+  }, [uniportDrillSessions]);
+
+  const filteredUniportDrills = useMemo(() => {
+    return uniportDrillSessions.filter((s) => {
+      if (uniportDrillFilter === 'drills_only' && s.matchReason === 'basic_activated_student') {
+        return false;
+      }
+      if (
+        uniportDrillFilter === 'today' &&
+        !(s.createdAtMs > 0 && getTodayDateKey(new Date(s.createdAtMs)) === todayDateKey)
+      ) {
+        return false;
+      }
+      if (searchUniportDrill.trim()) {
+        const q = searchUniportDrill.toLowerCase().trim();
+        const matchTitle = (s.testTitle || '').toLowerCase().includes(q);
+        const matchName = (s.studentName || '').toLowerCase().includes(q);
+        const matchEmail = (s.studentEmail || '').toLowerCase().includes(q);
+        const matchSubject = (s.subject || '').toLowerCase().includes(q);
+        const matchType = (s.testType || '').toLowerCase().includes(q);
+        const matchId = (s.id || '').toLowerCase().includes(q);
+        return matchTitle || matchName || matchEmail || matchSubject || matchType || matchId;
+      }
+      return true;
+    });
+  }, [uniportDrillSessions, uniportDrillFilter, searchUniportDrill, todayDateKey]);
 
   // Manual activate student
   const handleManualAddStudent = async (e: React.FormEvent) => {
@@ -1401,7 +1475,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
           {[
             { id: 'overview', label: 'Overview & Metrics', icon: BarChart3 },
             { id: 'sessions', label: `Live Sessions (${liveOnlineCount})`, icon: Activity },
-            { id: 'basicRequests', label: `Basic Requests (${basicRequests.length})`, icon: UserCheck },
+            { id: 'uniportDrills', label: `UNIPORT Basic Drills (${uniportDrillSessions.length})`, icon: FileText },
             { id: 'students', label: `Students & Licensing (${totalStudentsCount})`, icon: Users },
             { id: 'tests', label: `CBT Test Logs (${totalTestsCount})`, icon: Award },
             { id: 'questions', label: 'Curriculum & Question Bank', icon: BookOpen },
@@ -1428,9 +1502,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
                   </span>
                 )}
-                {tab.id === 'basicRequests' && pendingBasicCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-slate-950">
-                    {pendingBasicCount}
+                {tab.id === 'uniportDrills' && uniportDrillsTodayCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-400 text-slate-950">
+                    +{uniportDrillsTodayCount} today
                   </span>
                 )}
               </button>
@@ -1859,138 +1933,228 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
           </div>
         )}
 
-        {/* TAB: BASIC ACTIVATION REQUESTS FROM STUDENT DASHBOARD */}
-        {activeTab === 'basicRequests' && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <UserCheck className="w-4 h-4 text-emerald-600" />
-                  <span>Basic Tab Student Submissions ({basicRequests.length})</span>
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-800">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    Live Inbox
-                  </span>
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Names and emails sent by students from the Basic tab in the Student Dashboard.
-                </p>
+        {/* TAB: UNIPORT BASIC TEST DRILLS (PAST & UPCOMING REAL-TIME SESSIONS) */}
+        {activeTab === 'uniportDrills' && (
+          <div className="space-y-4">
+            {/* Summary Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                  Total Drill Sessions
+                </span>
+                <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                  {uniportDrillSessions.length}
+                </div>
+                <span className="text-[11px] text-slate-500">Past &amp; live recorded sessions</span>
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
-                  <input
-                    type="text"
-                    placeholder="Search student name or email..."
-                    value={searchBasicRequest}
-                    onChange={(e) => setSearchBasicRequest(e.target.value)}
-                    className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-56"
-                  />
+              <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                  Unique Candidates
+                </span>
+                <div className="text-2xl font-black text-slate-900 dark:text-white">
+                  {uniportUniqueCandidatesCount}
                 </div>
+                <span className="text-[11px] text-slate-500">Students who attempted drills</span>
+              </div>
+
+              <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                  Average Score
+                </span>
+                <div className="text-2xl font-black text-indigo-600 dark:text-indigo-400">
+                  {uniportAvgPercentage}%
+                </div>
+                <span className="text-[11px] text-slate-500">Across all recorded drill sessions</span>
+              </div>
+
+              <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-emerald-500/30 shadow-2xs space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block">
+                  Taken Today
+                </span>
+                <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                  {uniportDrillsTodayCount}
+                </div>
+                <span className="text-[11px] text-slate-500">Auto-updates on every new test</span>
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
-                  <tr>
-                    <th className="py-3 px-3 font-semibold">Student Name &amp; Action</th>
-                    <th className="py-3 px-3 font-semibold">Email Address</th>
-                    <th className="py-3 px-3 font-semibold">Submitted</th>
-                    <th className="py-3 px-3 font-semibold">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredBasicRequests.length === 0 ? (
+            {/* Live Sessions Table */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                    <FileText className="w-4 h-4 text-emerald-600" />
+                    <span>UNIPORT Basic Test Drill Sessions ({filteredUniportDrills.length})</span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-800">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      Live Past &amp; Future Sync
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    All UNIPORT Basic Test Drills taken previously and every new test session completed by students automatically appears here in real time.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Search student, email, drill..."
+                      value={searchUniportDrill}
+                      onChange={(e) => setSearchUniportDrill(e.target.value)}
+                      className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-56"
+                    />
+                  </div>
+
+                  <select
+                    value={uniportDrillFilter}
+                    onChange={(e) => setUniportDrillFilter(e.target.value as any)}
+                    className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white cursor-pointer"
+                  >
+                    <option value="all">All UNIPORT Basic &amp; Drill Sessions ({uniportDrillSessions.length})</option>
+                    <option value="drills_only">UNIPORT / Basic Drills Tagged Only</option>
+                    <option value="today">Taken Today ({uniportDrillsTodayCount})</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                     <tr>
-                      <td colSpan={4} className="py-10 text-center text-slate-400 text-xs">
-                        {basicRequests.length === 0
-                          ? 'No student details have been sent from the Basic tab yet.'
-                          : 'No submissions match your search filter.'}
-                      </td>
+                      <th className="py-3 px-3 font-semibold">Date &amp; Time</th>
+                      <th className="py-3 px-3 font-semibold">UNIPORT Basic Drill Session</th>
+                      <th className="py-3 px-3 font-semibold">Candidate</th>
+                      <th className="py-3 px-3 font-semibold">Score</th>
+                      <th className="py-3 px-3 font-semibold">Duration</th>
+                      <th className="py-3 px-3 font-semibold text-right">Session Tag</th>
                     </tr>
-                  ) : (
-                    filteredBasicRequests.map((req) => {
-                      const matchedStudent = mergedStudents.find(
-                        (s) => s.email.toLowerCase().trim() === (req.studentEmail || '').toLowerCase().trim()
-                      );
-                      const effectiveActivatedAt = req.activatedAt || matchedStudent?.activatedAt;
-                      const countdown = req.status === 'activated'
-                        ? getActivationCountdown(effectiveActivatedAt, nowTs)
-                        : null;
-                      const isExpired = Boolean(
-                        (req.status === 'activated' && countdown?.isExpired) ||
-                        matchedStudent?.isExpired
-                      );
-                      const isActivated = req.status === 'activated' && !isExpired;
-                      const isProcessing = activatingRequestId === req.id;
-                      return (
-                        <tr key={req.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
-                          <td className="py-3 px-3">
-                            <div className="flex items-center justify-between sm:justify-start gap-3 flex-wrap">
-                              <span className="font-bold text-slate-900 dark:text-white text-sm">
-                                {req.studentName}
-                              </span>
-                              {!isActivated ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleActivateBasicRequest(req, true)}
-                                  disabled={isProcessing}
-                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-[11px] font-black tracking-wide uppercase shadow-2xs transition-colors cursor-pointer"
-                                >
-                                  {isProcessing ? 'ACTIVATING...' : 'ACTIVATE ACCOUNT'}
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => handleActivateBasicRequest(req, false)}
-                                  disabled={isProcessing}
-                                  className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 text-slate-600 dark:text-slate-300 rounded-lg text-[11px] font-bold transition-colors cursor-pointer"
-                                >
-                                  {isProcessing ? 'Updating...' : 'Deactivate'}
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                          <td className="py-3 px-3 font-mono text-slate-600 dark:text-slate-300">
-                            {req.studentEmail}
-                          </td>
-                          <td className="py-3 px-3 text-slate-500">
-                            {new Date(req.submittedAt).toLocaleString([], {
-                              month: 'short',
-                              day: 'numeric',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </td>
-                          <td className="py-3 px-3">
-                            {isActivated && countdown ? (
-                              <div className="space-y-1">
-                                <span className="px-2.5 py-1 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded-full font-bold text-[10px] inline-flex items-center gap-1">
-                                  <CheckCircle className="w-3 h-3" /> Activated
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredUniportDrills.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-10 text-center text-slate-400 text-xs">
+                          {uniportDrillSessions.length === 0
+                            ? 'No UNIPORT Basic Test Drill sessions recorded yet. New sessions will appear here automatically as students complete them.'
+                            : 'No UNIPORT Basic Test Drill sessions match your current search or filter.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredUniportDrills.map((session) => {
+                        const isToday =
+                          session.createdAtMs > 0 &&
+                          getTodayDateKey(new Date(session.createdAtMs)) === todayDateKey;
+                        const mins = Math.floor((session.timeSpentSeconds || 0) / 60);
+                        const secs = (session.timeSpentSeconds || 0) % 60;
+                        return (
+                          <tr
+                            key={`${session.sourceCollection}_${session.id}`}
+                            className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            <td className="py-3 px-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-medium">
+                                  {session.createdAtMs > 0
+                                    ? new Date(session.createdAtMs).toLocaleDateString([], {
+                                        month: 'short',
+                                        day: 'numeric',
+                                        year: 'numeric',
+                                      })
+                                    : 'Recorded'}
                                 </span>
-                                <div className="font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
-                                  <Clock className="w-3 h-3 shrink-0" />
-                                  <span>{countdown.formatted} left</span>
-                                </div>
+                                {isToday && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">
+                                    Today
+                                  </span>
+                                )}
                               </div>
-                            ) : isExpired ? (
-                              <span className="px-2.5 py-1 bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 rounded-full font-bold text-[10px] inline-flex items-center gap-1">
-                                <Lock className="w-3 h-3" /> Locked (60d Expired)
+                              {session.createdAtMs > 0 && (
+                                <span className="text-[10px] text-slate-400 block">
+                                  {new Date(session.createdAtMs).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="py-3 px-3">
+                              <span className="font-bold text-slate-900 dark:text-white block">
+                                {session.testTitle}
                               </span>
-                            ) : (
-                              <span className="px-2.5 py-1 bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 rounded-full font-bold text-[10px] inline-flex items-center gap-1">
-                                <Clock className="w-3 h-3" /> Pending Activation
+                              <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                                <span className="text-[10px] text-slate-500 capitalize">
+                                  {session.testType.replace(/_/g, ' ')}
+                                </span>
+                                {session.subject && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold">
+                                    {session.subject}
+                                  </span>
+                                )}
+                                {session.subjectScores && session.subjectScores.length > 0 && (
+                                  <span className="text-[10px] text-slate-400">
+                                    · {session.subjectScores.map((ss) => ss.subject).join(', ')}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-3">
+                              <span className="font-bold text-slate-900 dark:text-white block">
+                                {session.studentName}
                               </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+                              <span className="text-[11px] text-slate-500 font-mono">
+                                {session.studentEmail || (session.userId.length > 20 ? `${session.userId.slice(0, 18)}...` : session.userId)}
+                              </span>
+                            </td>
+
+                            <td className="py-3 px-3 whitespace-nowrap">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  className={`font-black text-sm ${
+                                    session.percentage >= 70
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : session.percentage >= 50
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {session.score}/{session.totalQuestions}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-[10px]">
+                                  {session.percentage}%
+                                </span>
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-3 text-slate-500 whitespace-nowrap">
+                              {mins}m {secs}s
+                            </td>
+
+                            <td className="py-3 px-3 text-right whitespace-nowrap">
+                              {session.matchReason === 'dedicated_collection' ? (
+                                <span className="px-2 py-0.5 bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 rounded-full font-bold text-[10px]">
+                                  UNIPORT Basic Drill
+                                </span>
+                              ) : session.matchReason === 'uniport_basic_drill' ? (
+                                <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded-full font-bold text-[10px]">
+                                  Basic Drill Session
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 rounded-full font-bold text-[10px]">
+                                  Basic Account Session
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}
@@ -2189,10 +2353,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                         </td>
                         <td className="py-3 px-3">
                           <span className="font-bold text-slate-900 dark:text-white block">
-                            {t.studentName || (t.studentEmail ? t.studentEmail.split('@')[0] : 'Candidate')}
+                            {t.studentName || t.candidateName || ((t.studentEmail || t.userEmail) ? (t.studentEmail || t.userEmail)!.split('@')[0] : 'Candidate')}
                           </span>
                           <span className="text-[11px] text-slate-500 font-mono">
-                            {t.studentEmail || (t.userId.length > 20 ? `${t.userId.slice(0, 18)}...` : t.userId)}
+                            {t.studentEmail || t.userEmail || (t.userId.length > 20 ? `${t.userId.slice(0, 18)}...` : t.userId)}
                           </span>
                         </td>
                         <td className="py-3 px-3 text-slate-700 dark:text-slate-300">

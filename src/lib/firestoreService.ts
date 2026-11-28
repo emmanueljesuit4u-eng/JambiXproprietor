@@ -42,12 +42,29 @@ export interface TestResultData {
   userId: string;
   studentName?: string;
   studentEmail?: string;
+  candidateName?: string;
+  userEmail?: string;
   testTitle: string;
   testType: string;
+  subject?: string;
+  course?: string;
+  department?: string;
+  program?: string;
+  category?: string;
   score: number;
   totalQuestions: number;
   percentage: number;
+  jambScore?: number;
   timeSpentSeconds: number;
+  subjectScores?: Array<{
+    subject: string;
+    score?: number;
+    correct?: number;
+    total?: number;
+    percentage?: number;
+    bookTitle?: string;
+  }>;
+  sessionEpoch?: number;
   createdAt?: unknown;
 }
 
@@ -1105,4 +1122,267 @@ export function subscribeToDailyVisits(
     return () => {};
   }
 }
+
+// ==========================================
+// 9. UNIPORT Basic Test Drills Tracking
+// ==========================================
+
+export interface UniportBasicDrillSession {
+  id: string;
+  sourceCollection: string;
+  studentName: string;
+  studentEmail: string;
+  userId: string;
+  testTitle: string;
+  testType: string;
+  subject?: string;
+  department?: string;
+  score: number;
+  totalQuestions: number;
+  percentage: number;
+  jambScore?: number;
+  timeSpentSeconds: number;
+  createdAtMs: number;
+  subjectScores?: Array<{
+    subject: string;
+    score?: number;
+    correct?: number;
+    total?: number;
+    percentage?: number;
+    bookTitle?: string;
+  }>;
+  matchReason: 'dedicated_collection' | 'uniport_basic_drill' | 'basic_activated_student';
+}
+
+export const UNIPORT_DRILL_COLLECTIONS = [
+  'uniportBasicDrills',
+  'uniportBasicTestDrills',
+  'uniportBasicResults',
+  'uniportBasicTestResults',
+  'uniportDrills',
+  'uniportResults',
+  'basicTestDrills',
+  'basicDrillResults',
+  'basicTestResults',
+  'basicResults',
+  'basicDrills',
+  'drillResults',
+  'uniport_basic_drills',
+  'uniport_basic_results',
+  'basic_drill_results',
+  'basic_test_results',
+  'basic_results',
+] as const;
+
+export function extractTimestampMs(raw: Record<string, any>, fallbackId?: string): number {
+  const candidates = [
+    raw.createdAt,
+    raw.submittedAt,
+    raw.completedAt,
+    raw.timestamp,
+    raw.takenAt,
+    raw.dateMs,
+    raw.sessionEpoch,
+  ];
+  for (const val of candidates) {
+    if (!val) continue;
+    if (typeof val === 'number' && val > 100000000000) return val;
+    if (typeof val === 'number' && val > 1000000000) return val * 1000;
+    if (typeof (val as any)?.toMillis === 'function') {
+      return (val as any).toMillis();
+    }
+    if (typeof (val as any)?.seconds === 'number') {
+      return (val as any).seconds * 1000;
+    }
+    if (typeof val === 'string') {
+      const parsed = Date.parse(val);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+  }
+  if (fallbackId) {
+    const digits = fallbackId.replace(/\D/g, '');
+    if (digits.length >= 13) {
+      const num = parseInt(digits.slice(0, 13), 10);
+      if (!Number.isNaN(num) && num > 1500000000000) return num;
+    }
+  }
+  return 0;
+}
+
+export function isUniportBasicDrillRecord(raw: Record<string, any>): boolean {
+  const fields = [
+    raw.testTitle,
+    raw.title,
+    raw.drillTitle,
+    raw.examTitle,
+    raw.testType,
+    raw.mode,
+    raw.subject,
+    raw.course,
+    raw.department,
+    raw.program,
+    raw.category,
+  ]
+    .filter(Boolean)
+    .map((v) => String(v))
+    .join(' ');
+
+  return /\b(uniport|basic|drill|pre-?degree|basic\s*studies|fsb|ges\s*\d+|gst\s*\d+|chm\s*\d+|phy\s*\d+|mth\s*\d+)\b/i.test(
+    fields
+  );
+}
+
+export function normalizeUniportBasicDrillDoc(
+  docId: string,
+  raw: Record<string, any>,
+  sourceCollection: string,
+  matchReason: UniportBasicDrillSession['matchReason']
+): UniportBasicDrillSession {
+  const email = String(
+    raw.studentEmail || raw.userEmail || raw.email || ''
+  )
+    .trim()
+    .toLowerCase();
+  const name = String(
+    raw.studentName ||
+      raw.candidateName ||
+      raw.userName ||
+      raw.fullName ||
+      raw.name ||
+      (email ? email.split('@')[0] : 'Candidate')
+  ).trim();
+  const title = String(
+    raw.testTitle ||
+      raw.drillTitle ||
+      raw.examTitle ||
+      raw.title ||
+      raw.course ||
+      raw.subject ||
+      'UNIPORT Basic Test Drill'
+  ).trim();
+  const testType = String(
+    raw.testType || raw.mode || raw.category || raw.program || 'uniport_basic_drill'
+  ).trim();
+  const totalQuestions = Number(
+    raw.totalQuestions || raw.total || raw.questionCount || raw.maxScore || 40
+  );
+  const safeTotal = totalQuestions > 0 ? totalQuestions : 40;
+  const score = Number(
+    raw.score ?? raw.correctAnswers ?? raw.correctCount ?? raw.correct ?? 0
+  );
+  const percentage =
+    typeof raw.percentage === 'number'
+      ? Math.round(raw.percentage)
+      : Math.round((score / safeTotal) * 100);
+  const timeSpentSeconds = Number(
+    raw.timeSpentSeconds ?? raw.durationSeconds ?? raw.duration ?? 0
+  );
+
+  return {
+    id: String(raw.id || docId),
+    sourceCollection,
+    studentName: name || 'Candidate',
+    studentEmail: email,
+    userId: String(raw.userId || raw.uid || email || docId),
+    testTitle: title,
+    testType,
+    subject: raw.subject || raw.course || undefined,
+    department: raw.department || raw.faculty || undefined,
+    score: Number.isFinite(score) ? score : 0,
+    totalQuestions: safeTotal,
+    percentage: Number.isFinite(percentage) ? percentage : 0,
+    jambScore: typeof raw.jambScore === 'number' ? raw.jambScore : undefined,
+    timeSpentSeconds: Number.isFinite(timeSpentSeconds) ? timeSpentSeconds : 0,
+    createdAtMs: extractTimestampMs(raw, String(raw.id || docId)),
+    subjectScores: Array.isArray(raw.subjectScores) ? raw.subjectScores : undefined,
+    matchReason,
+  };
+}
+
+/**
+ * Fetches existing UNIPORT Basic Test Drills across dedicated Firestore collections
+ * (silently skips collections that do not exist or are restricted).
+ */
+export async function getUniportBasicDrills(): Promise<UniportBasicDrillSession[]> {
+  const results = await Promise.all(
+    UNIPORT_DRILL_COLLECTIONS.map(async (colName) => {
+      try {
+        const snap = await getDocs(query(collection(db, colName), limit(500)));
+        return snap.docs.map((d) =>
+          normalizeUniportBasicDrillDoc(
+            d.id,
+            d.data() as Record<string, any>,
+            colName,
+            'dedicated_collection'
+          )
+        );
+      } catch {
+        return [] as UniportBasicDrillSession[];
+      }
+    })
+  );
+
+  const byId = new Map<string, UniportBasicDrillSession>();
+  results.flat().forEach((item) => {
+    byId.set(`${item.sourceCollection}:${item.id}`, item);
+  });
+
+  return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+/**
+ * Real-time subscription across dedicated UNIPORT Basic Test Drill collections
+ * so past sessions and every future session stream in automatically.
+ */
+export function subscribeToUniportBasicDrills(
+  callback: (sessions: UniportBasicDrillSession[]) => void
+): () => void {
+  const byCollection = new Map<string, UniportBasicDrillSession[]>();
+
+  const emitMerged = () => {
+    const merged: UniportBasicDrillSession[] = [];
+    byCollection.forEach((list) => {
+      merged.push(...list);
+    });
+    merged.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    callback(merged);
+  };
+
+  const unsubscribers = UNIPORT_DRILL_COLLECTIONS.map((colName) => {
+    try {
+      const q = query(collection(db, colName), limit(500));
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const docs = snapshot.docs.map((d) =>
+            normalizeUniportBasicDrillDoc(
+              d.id,
+              d.data() as Record<string, any>,
+              colName,
+              'dedicated_collection'
+            )
+          );
+          byCollection.set(colName, docs);
+          emitMerged();
+        },
+        () => {
+          // Silently ignore collections not enabled in Firestore rules
+        }
+      );
+    } catch {
+      return () => {};
+    }
+  });
+
+  return () => {
+    unsubscribers.forEach((u) => {
+      try {
+        u();
+      } catch {
+        // noop
+      }
+    });
+  };
+}
+
 
