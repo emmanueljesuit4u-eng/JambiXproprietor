@@ -708,9 +708,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     });
   }, [isAuthorizedAdmin, mergedStudents]);
 
+  // Chronological activation order (1 = first activated, N = most recently activated)
+  const activationOrderByEmail = useMemo(() => {
+    const activatedSorted = mergedStudents
+      .filter((s) => s.isActivated && s.email)
+      .sort((a, b) => {
+        const aTime = a.activatedAt || a.registeredAt || Number.MAX_SAFE_INTEGER;
+        const bTime = b.activatedAt || b.registeredAt || Number.MAX_SAFE_INTEGER;
+        if (aTime !== bTime) return aTime - bTime;
+        return a.email.toLowerCase().localeCompare(b.email.toLowerCase());
+      });
+    const orderMap = new Map<string, number>();
+    activatedSorted.forEach((s, index) => {
+      orderMap.set(s.email.toLowerCase().trim(), index + 1);
+    });
+    return orderMap;
+  }, [mergedStudents]);
+
   // Filtered Students
   const filteredStudents = useMemo(() => {
-    return mergedStudents.filter((s) => {
+    const list = mergedStudents.filter((s) => {
       if (studentFilter === 'activated' && !s.isActivated) return false;
       if (studentFilter === 'trial' && s.isActivated) return false;
       if (searchStudent) {
@@ -723,6 +740,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
       }
       return true;
     });
+
+    if (studentFilter === 'activated') {
+      return [...list].sort((a, b) => {
+        const aTime = a.activatedAt || a.registeredAt || Number.MAX_SAFE_INTEGER;
+        const bTime = b.activatedAt || b.registeredAt || Number.MAX_SAFE_INTEGER;
+        if (aTime !== bTime) return aTime - bTime;
+        return a.email.toLowerCase().localeCompare(b.email.toLowerCase());
+      });
+    }
+
+    return list;
   }, [mergedStudents, studentFilter, searchStudent]);
 
   // Filtered Tests
@@ -877,6 +905,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
         email: string;
         fullName: string;
         activatedAt?: number;
+        registeredAt?: number;
+        activationOrder?: number;
         countdown: ActivationCountdown | null;
         sessions: Array<UniportBasicDrillSession & { attemptNumber: number; scaledScore: number; isToday: boolean }>;
         latestTestAtMs: number;
@@ -910,6 +940,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
           email: emailKey,
           fullName: displayName,
           activatedAt: meta?.activatedAt,
+          registeredAt: meta?.registeredAt,
+          activationOrder: activationOrderByEmail.get(emailKey),
           countdown: meta?.countdown || null,
           sessions: [{ ...session, attemptNumber: 1, scaledScore, isToday }],
           latestTestAtMs: session.createdAtMs,
@@ -955,8 +987,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
       };
     });
 
-    return result.sort((a, b) => b.latestTestAtMs - a.latestTestAtMs);
-  }, [uniportDrillSessions, mergedStudents, todayDateKey]);
+    // Arrange activated students chronologically from first activated to last activated currently
+    return result.sort((a, b) => {
+      const aTime = a.activatedAt || a.registeredAt || Number.MAX_SAFE_INTEGER;
+      const bTime = b.activatedAt || b.registeredAt || Number.MAX_SAFE_INTEGER;
+      if (aTime !== bTime) return aTime - bTime;
+      return a.email.localeCompare(b.email);
+    });
+  }, [uniportDrillSessions, mergedStudents, activationOrderByEmail, todayDateKey]);
 
   const uniportDrillsTodayCount = useMemo(() => {
     return uniportDrillSessions.filter(
@@ -1493,7 +1531,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
           </div>
 
           {/* Card 3: Activated Basic Accounts */}
-          <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+          <div
+            onClick={() => {
+              setStudentFilter('activated');
+              setActiveTab('students');
+            }}
+            className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1 cursor-pointer hover:border-emerald-500 transition-all"
+          >
             <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
               <span className="text-[11px] font-bold uppercase tracking-wider">Activated basic accounts</span>
               <UserCheck className="w-4 h-4 text-emerald-600" />
@@ -2130,6 +2174,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                       <div className="px-4 py-3.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex items-center gap-2 flex-wrap">
+                            {group.activationOrder && (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white font-mono font-black text-[10px]">
+                                #{group.activationOrder}
+                              </span>
+                            )}
                             <span className="font-extrabold text-sm text-slate-900 dark:text-white">
                               {group.fullName}
                             </span>
@@ -2144,6 +2193,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                           </div>
                           <div className="flex items-center gap-2.5 flex-wrap text-[11px] text-slate-500">
                             <span className="font-mono">{group.email}</span>
+                            {group.activatedAt && (
+                              <span className="text-[10px] text-slate-500">
+                                · Activated {new Date(group.activatedAt).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}
+                              </span>
+                            )}
                             {group.countdown && (
                               <span className="font-mono text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
                                 · Locks in {group.countdown.formatted}
@@ -2351,11 +2405,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredStudents.map((s) => (
+                  {filteredStudents.map((s) => {
+                    const activationRank = s.isActivated
+                      ? activationOrderByEmail.get(s.email.toLowerCase().trim())
+                      : undefined;
+                    return (
                     <tr key={s.email} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                       <td className="py-3 px-3">
-                        <span className="font-bold text-slate-900 dark:text-white block">{s.fullName}</span>
-                        <span className="text-[11px] text-slate-500 font-mono">{s.email}</span>
+                        <div className="flex items-center gap-2">
+                          {activationRank !== undefined && (
+                            <span
+                              title={`Activated #${activationRank}`}
+                              className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-mono font-black text-[10px] shrink-0"
+                            >
+                              #{activationRank}
+                            </span>
+                          )}
+                          <span className="font-bold text-slate-900 dark:text-white">{s.fullName}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-500 font-mono block">{s.email}</span>
                       </td>
                       <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                         {s.phoneNumber || 'Not provided'}
@@ -2380,6 +2448,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                             <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded font-bold text-[10px] inline-flex items-center gap-1">
                               <CheckCircle className="w-3 h-3" /> Activated
                             </span>
+                            {s.activatedAt && (
+                              <span className="block text-[10px] text-slate-500">
+                                {new Date(s.activatedAt).toLocaleDateString([], {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  year: 'numeric',
+                                })}{' '}
+                                ·{' '}
+                                {new Date(s.activatedAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            )}
                             {s.countdown && (
                               <span className="block font-mono text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
                                 Locks in {s.countdown.formatted}
@@ -2409,7 +2491,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {filteredStudents.length === 0 && (
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-slate-400 text-xs">
