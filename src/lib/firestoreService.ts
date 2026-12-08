@@ -33,6 +33,8 @@ export interface UserProfileData {
   activatedAt?: string | number;
   paymentReference?: string;
   opayAccount?: string;
+  referralCode?: string;
+  referredByCode?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -549,7 +551,7 @@ export async function ensureAdminDocument(uid: string, email: string): Promise<v
  */
 export async function getAllUsers(): Promise<UserProfileData[]> {
   try {
-    const q = query(collection(db, 'users'), limit(300));
+    const q = query(collection(db, 'users'), limit(2000));
     const snapshot = await getDocs(q);
     return snapshot.docs.map((d) => d.data() as UserProfileData);
   } catch (error) {
@@ -715,7 +717,7 @@ export function subscribeToUsers(
   callback: (users: UserProfileData[]) => void
 ): () => void {
   try {
-    const q = query(collection(db, 'users'), limit(1000));
+    const q = query(collection(db, 'users'), limit(2000));
     return onSnapshot(
       q,
       (snapshot) => {
@@ -1138,6 +1140,7 @@ export interface UniportBasicDrillSession {
   score: number;
   totalQuestions: number;
   percentage: number;
+  scoreOver100: number;
   jambScore?: number;
   timeSpentSeconds: number;
   createdAtMs: number;
@@ -1186,8 +1189,26 @@ export function extractTimestampMs(raw: Record<string, any>, fallbackId?: string
   return 0;
 }
 
+export const BASIC_DRILL_COLLECTIONS = [
+  'basicTestResults',
+  'basicDrillResults',
+  'basicTestDrills',
+  'basicDrills',
+  'basicResults',
+  'uniportBasicDrills',
+  'uniportBasicTestDrills',
+  'uniportBasicResults',
+  'drillResults',
+] as const;
+
+/**
+ * Determines whether a test record belongs to UNIPORT Basic Test Drills (graded over 100)
+ * versus the JAMB CBT Simulator (graded over 400).
+ * Any test taken on the JAMB CBT Simulator (over 400 / Full JAMB UTME CBT) returns false
+ * so it stays exclusively under CBT Test Logs.
+ */
 export function isUniportBasicDrillTest(raw: Record<string, any>): boolean {
-  const testType = String(raw.testType || raw.mode || raw.category || raw.program || '')
+  const testType = String(raw.testType || raw.mode || raw.category || raw.program || raw.source || '')
     .toLowerCase()
     .trim();
   const titleAndContext = [
@@ -1200,18 +1221,49 @@ export function isUniportBasicDrillTest(raw: Record<string, any>): boolean {
     raw.department,
     raw.category,
     raw.program,
+    raw.source,
   ]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
 
-  return (
+  const totalQuestions = Number(raw.totalQuestions || raw.total || raw.questionCount || 0);
+  const maxScore = Number(raw.maxScore || raw.totalMarks || raw.scoreScale || 0);
+
+  // Tests explicitly scored over 400 or taken on the Full JAMB UTME CBT Simulator belong in CBT Test Logs
+  const isJambOver400 =
+    maxScore === 400 ||
+    typeof raw.jambScore === 'number' ||
+    totalQuestions > 100 ||
+    testType === 'full' ||
+    /\bfull jamb\b|\bjamb utme cbt\b|\butme mock\b/.test(titleAndContext);
+
+  if (isJambOver400) {
+    return false;
+  }
+
+  // Explicit Basic Test Drill / UNIPORT Basic markers
+  const hasBasicMarker =
     testType === 'uniport_basic_drill' ||
+    testType === 'basic_drill' ||
+    testType === 'basic_test' ||
+    testType === 'basic' ||
     testType.includes('uniport') ||
     testType.includes('basic') ||
     titleAndContext.includes('uniport') ||
-    /\bbasic\b/.test(titleAndContext)
-  );
+    /\bbasic\b/.test(titleAndContext);
+
+  if (hasBasicMarker) {
+    return true;
+  }
+
+  // Tests explicitly graded over 100 (and not JAMB/UTME simulator tests)
+  const isOver100Scale =
+    (maxScore === 100 || totalQuestions === 100) &&
+    !/\bjamb\b|\butme\b/.test(titleAndContext) &&
+    testType !== 'jamb';
+
+  return isOver100Scale;
 }
 
 export function normalizeUniportBasicDrillDoc(
@@ -1254,9 +1306,9 @@ export function normalizeUniportBasicDrillDoc(
     raw.testType || raw.mode || raw.category || raw.program || 'uniport_basic_drill'
   ).trim();
   const totalQuestions = Number(
-    raw.totalQuestions || raw.total || raw.questionCount || raw.maxScore || 40
+    raw.totalQuestions || raw.total || raw.questionCount || raw.maxScore || 100
   );
-  const safeTotal = totalQuestions > 0 ? totalQuestions : 40;
+  const safeTotal = totalQuestions > 0 ? totalQuestions : 100;
   const score = Number(
     raw.score ?? raw.correctAnswers ?? raw.correctCount ?? raw.correct ?? 0
   );
@@ -1264,6 +1316,12 @@ export function normalizeUniportBasicDrillDoc(
     typeof raw.percentage === 'number'
       ? Math.round(raw.percentage)
       : Math.round((score / safeTotal) * 100);
+  const safePct = Number.isFinite(percentage) ? Math.min(100, Math.max(0, percentage)) : 0;
+  const explicitMax = Number(raw.maxScore || raw.totalMarks || raw.scoreScale || 0);
+  const scoreOver100 =
+    explicitMax === 100 || safeTotal === 100
+      ? Math.min(100, Math.max(0, Math.round(Number.isFinite(score) ? score : 0)))
+      : safePct;
   const timeSpentSeconds = Number(
     raw.timeSpentSeconds ?? raw.durationSeconds ?? raw.duration ?? 0
   );
@@ -1278,11 +1336,89 @@ export function normalizeUniportBasicDrillDoc(
     subject: raw.subject || raw.course || undefined,
     score: Number.isFinite(score) ? score : 0,
     totalQuestions: safeTotal,
-    percentage: Number.isFinite(percentage) ? percentage : 0,
+    percentage: safePct,
+    scoreOver100,
     jambScore: typeof raw.jambScore === 'number' ? raw.jambScore : undefined,
     timeSpentSeconds: Number.isFinite(timeSpentSeconds) ? timeSpentSeconds : 0,
     createdAtMs: extractTimestampMs(raw, String(raw.id || docId)),
     subjectScores: Array.isArray(raw.subjectScores) ? raw.subjectScores : undefined,
+  };
+}
+
+/**
+ * Fetches all Basic Test Drill submissions across dedicated Basic Drill Firestore collections
+ */
+export async function getBasicDrillCollectionResults(): Promise<UniportBasicDrillSession[]> {
+  const results = await Promise.all(
+    BASIC_DRILL_COLLECTIONS.map(async (colName) => {
+      try {
+        const snap = await getDocs(query(collection(db, colName), limit(1000)));
+        return snap.docs.map((d) =>
+          normalizeUniportBasicDrillDoc(`${colName}_${d.id}`, { id: d.id, ...d.data() })
+        );
+      } catch {
+        return [] as UniportBasicDrillSession[];
+      }
+    })
+  );
+
+  const dedup = new Map<string, UniportBasicDrillSession>();
+  results.flat().forEach((item) => {
+    if (!dedup.has(item.id)) {
+      dedup.set(item.id, item);
+    }
+  });
+  return Array.from(dedup.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+}
+
+/**
+ * Real-time subscription across dedicated Basic Test Drill Firestore collections
+ */
+export function subscribeToBasicDrillCollections(
+  callback: (sessions: UniportBasicDrillSession[]) => void
+): () => void {
+  const byCollection = new Map<string, UniportBasicDrillSession[]>();
+
+  const emitMerged = () => {
+    const dedup = new Map<string, UniportBasicDrillSession>();
+    byCollection.forEach((list) => {
+      list.forEach((item) => {
+        if (!dedup.has(item.id)) {
+          dedup.set(item.id, item);
+        }
+      });
+    });
+    const merged = Array.from(dedup.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+    callback(merged);
+  };
+
+  const unsubscribers = BASIC_DRILL_COLLECTIONS.map((colName) => {
+    try {
+      const q = query(collection(db, colName), limit(1000));
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const items = snapshot.docs.map((d) =>
+            normalizeUniportBasicDrillDoc(`${colName}_${d.id}`, { id: d.id, ...d.data() })
+          );
+          byCollection.set(colName, items);
+          emitMerged();
+        },
+        () => {
+          // Silently ignore if an optional collection is unavailable
+        }
+      );
+    } catch {
+      return () => {};
+    }
+  });
+
+  return () => {
+    unsubscribers.forEach((unsub) => {
+      try {
+        unsub();
+      } catch {}
+    });
   };
 }
 

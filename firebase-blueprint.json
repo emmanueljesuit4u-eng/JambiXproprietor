@@ -61,6 +61,16 @@
           "type": "boolean",
           "description": "Whether the student email has been verified before login"
         },
+        "referralCode": {
+          "type": "string",
+          "description": "Unique referral code owned by the student",
+          "maxLength": 50
+        },
+        "referredByCode": {
+          "type": "string",
+          "description": "Referral code entered when the student registered",
+          "maxLength": 50
+        },
         "createdAt": {
           "type": "string",
           "description": "Server timestamp of registration"
@@ -455,6 +465,14 @@
     "/dailyVisits/{dateKey}": {
       "schema": "DailyVisit",
       "description": "Daily visit counts per calendar day for Admin Dashboard traffic tracking"
+    },
+    "/basicTestResults/{resultId}": {
+      "schema": "TestResult",
+      "description": "Basic test drill results submitted by students"
+    },
+    "/uniportBasicDrills/{resultId}": {
+      "schema": "TestResult",
+      "description": "UNIPORT Basic test drill results submitted by students"
     }
   }
 }

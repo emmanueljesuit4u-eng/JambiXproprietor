@@ -39,7 +39,7 @@ service cloud.firestore {
     // Validation Blueprints
     function isValidUserProfile(data) {
       return data.keys().hasAll(['id', 'email', 'fullName']) &&
-             data.keys().hasOnly(['id', 'email', 'fullName', 'phoneNumber', 'targetScore', 'preferredInstitution', 'registeredAt', 'isActivated', 'activatedAt', 'paymentReference', 'opayAccount', 'isEmailVerified', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'email', 'fullName', 'phoneNumber', 'targetScore', 'preferredInstitution', 'registeredAt', 'isActivated', 'activatedAt', 'paymentReference', 'opayAccount', 'isEmailVerified', 'referralCode', 'referredByCode', 'createdAt', 'updatedAt']) &&
              data.id is string && data.id.size() <= 128 &&
              data.email is string && data.email.size() <= 100 &&
              data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 100 &&
@@ -51,7 +51,9 @@ service cloud.firestore {
              (!('activatedAt' in data) || (data.activatedAt is string || data.activatedAt is number)) &&
              (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 100)) &&
              (!('opayAccount' in data) || (data.opayAccount is string && data.opayAccount.size() <= 100)) &&
-             (!('isEmailVerified' in data) || (data.isEmailVerified is bool));
+             (!('isEmailVerified' in data) || (data.isEmailVerified is bool)) &&
+             (!('referralCode' in data) || (data.referralCode is string && data.referralCode.size() <= 50)) &&
+             (!('referredByCode' in data) || (data.referredByCode is string && data.referredByCode.size() <= 50));
     }
 
     function isValidTestResult(data) {
@@ -159,6 +161,43 @@ service cloud.firestore {
     }
 
     match /users/{userId}/testResults/{testId} {
+      allow read, write: if true;
+    }
+
+    // UNIPORT Basic Test Drill submissions (synced from Basic Test Drill / Student App)
+    match /basicTestResults/{resultId} {
+      allow read, write: if true;
+    }
+
+    match /basicDrillResults/{resultId} {
+      allow read, write: if true;
+    }
+
+    match /basicTestDrills/{resultId} {
+      allow read, write: if true;
+    }
+
+    match /basicDrills/{resultId} {
+      allow read, write: if true;
+    }
+
+    match /basicResults/{resultId} {
+      allow read, write: if true;
+    }
+
+    match /uniportBasicDrills/{resultId} {
+      allow read, write: if true;
+    }
+
+    match /uniportBasicTestDrills/{resultId} {
+      allow read, write: if true;
+    }
+
+    match /uniportBasicResults/{resultId} {
+      allow read, write: if true;
+    }
+
+    match /drillResults/{resultId} {
       allow read, write: if true;
     }
 

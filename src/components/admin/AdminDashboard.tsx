@@ -19,7 +19,7 @@ import {
   ExternalLink,
   BookOpen,
   Trash2,
-  Send,
+  Share2,
   MessageSquare,
   Lock,
   Sparkles,
@@ -71,7 +71,6 @@ import {
   subscribeToUsers,
   saveTestResult,
   deleteFeedPost,
-  createAdminAnnouncement,
   ensureAdminDocument,
   UserProfileData,
   AccountActivationData,
@@ -93,6 +92,8 @@ import {
   UniportBasicDrillSession,
   isUniportBasicDrillTest,
   normalizeUniportBasicDrillDoc,
+  getBasicDrillCollectionResults,
+  subscribeToBasicDrillCollections,
 } from '../../lib/firestoreService';
 import {
   SUBJECT_CONFIGS,
@@ -113,7 +114,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
 
   // Active Admin Tabs
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'sessions' | 'uniportDrills' | 'students' | 'tests' | 'questions' | 'feed' | 'security'
+    'overview' | 'sessions' | 'uniportDrills' | 'referrals' | 'students' | 'tests' | 'questions' | 'feed' | 'security'
   >('overview');
 
   // Data states
@@ -123,6 +124,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
   const [activeSessions, setActiveSessions] = useState<ActiveSessionData[]>([]);
   const [basicRequests, setBasicRequests] = useState<BasicActivationRequestData[]>([]);
   const [dailyVisits, setDailyVisits] = useState<DailyVisitData[]>([]);
+  const [dedicatedBasicDrills, setDedicatedBasicDrills] = useState<UniportBasicDrillSession[]>([]);
   const [isVisitsModalOpen, setIsVisitsModalOpen] = useState(false);
   const [isRecordingVisit, setIsRecordingVisit] = useState(false);
   const [feedPosts, setFeedPosts] = useState<FeedPostData[]>([]);
@@ -137,6 +139,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
   const [sessionFilter, setSessionFilter] = useState<'all' | 'mobile' | 'desktop' | 'cbt'>('all');
   const [searchUniportDrill, setSearchUniportDrill] = useState('');
   const [uniportDrillFilter, setUniportDrillFilter] = useState<'all' | 'today'>('all');
+  const [uniportDrillViewMode, setUniportDrillViewMode] = useState<'logs' | 'students'>('logs');
+  const uniportResultsRef = React.useRef<HTMLDivElement>(null);
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const autoLockedEmailsRef = React.useRef<Set<string>>(new Set());
   const [isSimulatingTest, setIsSimulatingTest] = useState(false);
@@ -150,10 +154,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
   const [previewQuestions, setPreviewQuestions] = useState<VerifiedQuestion[]>([]);
   const [selectedPreviewQ, setSelectedPreviewQ] = useState<VerifiedQuestion | null>(null);
 
-  // Announcement state
-  const [broadcastTitle, setBroadcastTitle] = useState('');
-  const [broadcastContent, setBroadcastContent] = useState('');
-  const [isBroadcasting, setIsBroadcasting] = useState(false);
+  // Referrals tab state
+  const [searchReferrals, setSearchReferrals] = useState('');
+  const [referralFilter, setReferralFilter] = useState<'active' | 'allCodes'>('active');
+  const [expandedReferrerCode, setExpandedReferrerCode] = useState<string | null>(null);
 
   // Admin Auth Portal state
   const [adminAuthMode, setAdminAuthMode] = useState<'signup' | 'login'>(
@@ -351,16 +355,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     if (!isAuthorizedAdmin) return;
     setIsLoadingData(true);
     try {
-      const [usersData, activationsData, testsData, visitsData] = await Promise.all([
+      const [usersData, activationsData, testsData, visitsData, basicDrillsData] = await Promise.all([
         getAllUsers(),
         getAllAccountActivations(),
         getAllTestResults(),
         getDailyVisits(),
+        getBasicDrillCollectionResults(),
       ]);
       setStudents(usersData);
       setActivations(activationsData);
       setTestResults(testsData);
       setDailyVisits(visitsData);
+      setDedicatedBasicDrills(basicDrillsData);
     } catch (err) {
       console.warn('Error loading admin dataset:', err);
     } finally {
@@ -439,6 +445,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     if (!isAuthorizedAdmin) return;
     const unsub = subscribeToDailyVisits((visits) => {
       setDailyVisits(visits);
+    });
+    return () => unsub();
+  }, [isAuthorizedAdmin]);
+
+  // Subscribe to real-time Basic Test Drill submissions across dedicated collections
+  useEffect(() => {
+    if (!isAuthorizedAdmin) return;
+    const unsub = subscribeToBasicDrillCollections((sessions) => {
+      setDedicatedBasicDrills(sessions);
     });
     return () => unsub();
   }, [isAuthorizedAdmin]);
@@ -753,9 +768,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     return list;
   }, [mergedStudents, studentFilter, searchStudent]);
 
-  // Filtered Tests
+  // JAMB CBT Simulator exams (graded over 400 -> CBT Test Logs)
+  const cbtSimulatorResults = useMemo(() => {
+    return testResults.filter((t) => !isUniportBasicDrillTest(t as Record<string, any>));
+  }, [testResults]);
+
+  // Filtered Tests (JAMB CBT Simulator exams only)
   const filteredTests = useMemo(() => {
-    return testResults.filter((t) => {
+    return cbtSimulatorResults.filter((t) => {
       if (!searchTest.trim()) return true;
       const q = searchTest.toLowerCase().trim();
       const matchTitle = (t.testTitle || '').toLowerCase().includes(q);
@@ -764,7 +784,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
       const matchUser = (t.userId || '').toLowerCase().includes(q);
       return matchTitle || matchName || matchEmail || matchUser;
     });
-  }, [testResults, searchTest]);
+  }, [cbtSimulatorResults, searchTest]);
 
   // Filtered Active Sessions
   const filteredSessions = useMemo(() => {
@@ -789,7 +809,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
   const activatedCount = mergedStudents.filter((s) => s.isActivated).length;
   const pendingTrialCount = totalStudentsCount - activatedCount;
   const totalRevenueNgn = activatedCount * 500;
-  const totalTestsCount = testResults.length;
+  const totalTestsCount = cbtSimulatorResults.length;
   const liveOnlineCount = Math.max(activeSessions.length, 1);
   const todayDateKey = getTodayDateKey(new Date(nowTs));
   const todayVisitRecord = dailyVisits.find((d) => d.date === todayDateKey || d.id === todayDateKey);
@@ -810,7 +830,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     }
   };
   const averageScore = totalTestsCount > 0
-    ? Math.round(testResults.reduce((acc, t) => acc + (t.score / (t.totalQuestions || 1)) * 400, 0) / totalTestsCount)
+    ? Math.round(
+        cbtSimulatorResults.reduce(
+          (acc, t) =>
+            acc +
+            (typeof t.jambScore === 'number'
+              ? t.jambScore
+              : (t.score / (t.totalQuestions || 1)) * 400),
+          0
+        ) / totalTestsCount
+      )
     : 248;
   const soonestCountdown = useMemo(() => {
     const activeWithCountdown = mergedStudents
@@ -832,19 +861,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     }
   };
 
-  // Live list of test sessions taken strictly by students whose accounts were activated from the Admin Dashboard (past & future)
+  // Live list of ALL test results submitted by ACTIVATED basic accounts (past & future)
   const uniportDrillSessions = useMemo(() => {
-    const activatedByEmail = new Map<string, { fullName: string; email: string }>();
-    const activatedByUserId = new Map<string, { fullName: string; email: string }>();
+    const activatedByEmail = new Map<
+      string,
+      {
+        fullName: string;
+        email: string;
+        activatedAt?: number;
+        registeredAt?: number;
+        activationOrder?: number;
+        countdown: ActivationCountdown | null;
+      }
+    >();
+    const activatedByUserId = new Map<
+      string,
+      {
+        fullName: string;
+        email: string;
+        activatedAt?: number;
+        registeredAt?: number;
+        activationOrder?: number;
+        countdown: ActivationCountdown | null;
+      }
+    >();
 
     mergedStudents.forEach((s) => {
       if (s.isActivated && s.email) {
         const emailKey = s.email.toLowerCase().trim();
-        activatedByEmail.set(emailKey, { fullName: s.fullName, email: emailKey });
+        activatedByEmail.set(emailKey, {
+          fullName: s.fullName,
+          email: emailKey,
+          activatedAt: s.activatedAt,
+          registeredAt: s.registeredAt,
+          activationOrder: activationOrderByEmail.get(emailKey),
+          countdown: s.countdown || null,
+        });
       }
     });
 
-    // Also link active Firestore accountActivations IDs & user UIDs
     activations.forEach((a) => {
       if (a.isActivated && a.email) {
         const emailKey = a.email.toLowerCase().trim();
@@ -863,57 +918,105 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
       }
     });
 
-    const dedup = new Map<string, UniportBasicDrillSession>();
+    type EnrichedBasicDrillSession = UniportBasicDrillSession & {
+      isToday: boolean;
+      activationOrder?: number;
+      activatedAt?: number;
+      registeredAt?: number;
+      countdown: ActivationCountdown | null;
+    };
 
+    const dedup = new Map<string, EnrichedBasicDrillSession>();
+
+    const enrichSession = (
+      session: UniportBasicDrillSession,
+      matched: {
+        fullName: string;
+        email: string;
+        activatedAt?: number;
+        registeredAt?: number;
+        activationOrder?: number;
+        countdown: ActivationCountdown | null;
+      }
+    ): EnrichedBasicDrillSession => {
+      const resolvedName =
+        matched.fullName && matched.fullName.toLowerCase() !== 'candidate'
+          ? matched.fullName
+          : session.studentName && session.studentName.toLowerCase() !== 'candidate'
+          ? session.studentName
+          : matched.email.split('@')[0];
+      const isToday =
+        session.createdAtMs > 0 && getTodayDateKey(new Date(session.createdAtMs)) === todayDateKey;
+
+      return {
+        ...session,
+        studentName: resolvedName,
+        studentEmail: matched.email,
+        isToday,
+        activationOrder: matched.activationOrder,
+        activatedAt: matched.activatedAt,
+        registeredAt: matched.registeredAt,
+        countdown: matched.countdown,
+      };
+    };
+
+    // 1. Submissions saved into dedicated Basic Test Drill collections (over 100) by activated accounts
+    dedicatedBasicDrills.forEach((session) => {
+      const email = (session.studentEmail || '').toLowerCase().trim();
+      const uid = (session.userId || '').toLowerCase().trim();
+      const matched =
+        (email ? activatedByEmail.get(email) : undefined) ||
+        (uid ? activatedByUserId.get(uid) : undefined);
+      if (!matched) return;
+      if (!dedup.has(session.id)) {
+        dedup.set(session.id, enrichSession(session, matched));
+      }
+    });
+
+    // 2. Basic Test Drill submissions (over 100) saved in testResults by activated accounts
+    //    (Excludes JAMB CBT Simulator exams over 400, which stay exclusively in CBT Test Logs)
     testResults.forEach((t) => {
       if (!isUniportBasicDrillTest(t as Record<string, any>)) {
         return;
       }
       const email = String(t.studentEmail || t.userEmail || '').toLowerCase().trim();
       const uid = String(t.userId || '').toLowerCase().trim();
-      const matchedStudent =
+      const matched =
         (email ? activatedByEmail.get(email) : undefined) ||
         (uid ? activatedByUserId.get(uid) : undefined);
+      if (!matched) return;
 
-      if (matchedStudent && !dedup.has(t.id)) {
-        dedup.set(
+      if (!dedup.has(t.id)) {
+        const normalized = normalizeUniportBasicDrillDoc(
           t.id,
-          normalizeUniportBasicDrillDoc(
-            t.id,
-            t as Record<string, any>,
-            matchedStudent.fullName,
-            matchedStudent.email
-          )
+          t as Record<string, any>,
+          matched.fullName,
+          matched.email
         );
+        dedup.set(t.id, enrichSession(normalized, matched));
       }
     });
 
     return Array.from(dedup.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
-  }, [mergedStudents, activations, students, testResults]);
+  }, [mergedStudents, activations, students, testResults, dedicatedBasicDrills, activationOrderByEmail, todayDateKey]);
 
-  // Group all test scores under each activated student who has taken at least one test (future scores auto-add under them)
+  // Group all Basic Test Drill scores (over 100) under each activated account (chronological #1..N activation order)
   const uniportStudentGroups = useMemo(() => {
-    const studentMetaByEmail = new Map(
-      mergedStudents
-        .filter((s) => s.isActivated && s.email)
-        .map((s) => [s.email.toLowerCase().trim(), s])
-    );
-
     const grouped = new Map<
       string,
       {
+        groupKey: string;
         email: string;
         fullName: string;
+        isActivated: boolean;
         activatedAt?: number;
         registeredAt?: number;
         activationOrder?: number;
         countdown: ActivationCountdown | null;
-        sessions: Array<UniportBasicDrillSession & { attemptNumber: number; scaledScore: number; isToday: boolean }>;
+        sessions: Array<UniportBasicDrillSession & { attemptNumber: number; isToday: boolean }>;
         latestTestAtMs: number;
-        bestScaledScore: number;
-        bestPercentage: number;
-        latestScaledScore: number;
-        latestPercentage: number;
+        bestScoreOver100: number;
+        latestScoreOver100: number;
         hasTodayTest: boolean;
       }
     >();
@@ -921,56 +1024,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     uniportDrillSessions.forEach((session) => {
       const emailKey = (session.studentEmail || '').toLowerCase().trim();
       if (!emailKey) return;
-      const meta = studentMetaByEmail.get(emailKey);
-      const displayName =
-        meta?.fullName && meta.fullName.toLowerCase() !== 'candidate'
-          ? meta.fullName
-          : session.studentName || emailKey.split('@')[0];
-
-      const scaledScore =
-        typeof session.jambScore === 'number'
-          ? session.jambScore
-          : Math.round((session.score / (session.totalQuestions || 1)) * 400);
-      const isToday =
-        session.createdAtMs > 0 && getTodayDateKey(new Date(session.createdAtMs)) === todayDateKey;
 
       const existing = grouped.get(emailKey);
       if (!existing) {
         grouped.set(emailKey, {
+          groupKey: emailKey,
           email: emailKey,
-          fullName: displayName,
-          activatedAt: meta?.activatedAt,
-          registeredAt: meta?.registeredAt,
-          activationOrder: activationOrderByEmail.get(emailKey),
-          countdown: meta?.countdown || null,
-          sessions: [{ ...session, attemptNumber: 1, scaledScore, isToday }],
+          fullName: session.studentName,
+          isActivated: true,
+          activatedAt: session.activatedAt,
+          registeredAt: session.registeredAt,
+          activationOrder: session.activationOrder,
+          countdown: session.countdown,
+          sessions: [{ ...session, attemptNumber: 1 }],
           latestTestAtMs: session.createdAtMs,
-          bestScaledScore: scaledScore,
-          bestPercentage: session.percentage || 0,
-          latestScaledScore: scaledScore,
-          latestPercentage: session.percentage || 0,
-          hasTodayTest: isToday,
+          bestScoreOver100: session.scoreOver100,
+          latestScoreOver100: session.scoreOver100,
+          hasTodayTest: session.isToday,
         });
       } else {
-        existing.sessions.push({ ...session, attemptNumber: 1, scaledScore, isToday });
+        existing.sessions.push({ ...session, attemptNumber: 1 });
         if (session.createdAtMs > existing.latestTestAtMs) {
           existing.latestTestAtMs = session.createdAtMs;
-          existing.latestScaledScore = scaledScore;
-          existing.latestPercentage = session.percentage || 0;
+          existing.latestScoreOver100 = session.scoreOver100;
         }
-        if (scaledScore > existing.bestScaledScore) {
-          existing.bestScaledScore = scaledScore;
+        if (session.scoreOver100 > existing.bestScoreOver100) {
+          existing.bestScoreOver100 = session.scoreOver100;
         }
-        if ((session.percentage || 0) > existing.bestPercentage) {
-          existing.bestPercentage = session.percentage || 0;
-        }
-        if (isToday) {
+        if (session.isToday) {
           existing.hasTodayTest = true;
         }
       }
     });
 
-    // Sort each student's sessions oldest->newest to assign sequential Attempt #1..N, then keep newest first for display
+    // Assign sequential Attempt #1..N chronologically per student, then show newest first
     const result = Array.from(grouped.values()).map((group) => {
       const chronological = [...group.sessions].sort((a, b) => a.createdAtMs - b.createdAtMs);
       const numbered = chronological.map((s, idx) => ({
@@ -982,35 +1069,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
         ...group,
         sessions: newestFirst,
         latestTestAtMs: newestFirst[0]?.createdAtMs || 0,
-        latestScaledScore: newestFirst[0]?.scaledScore ?? 0,
-        latestPercentage: newestFirst[0]?.percentage ?? 0,
+        latestScoreOver100: newestFirst[0]?.scoreOver100 ?? 0,
       };
     });
 
-    // Arrange activated students chronologically from first activated to last activated currently
+    // Arrange activated students chronologically from first activated (#1) to most recent (#N)
     return result.sort((a, b) => {
       const aTime = a.activatedAt || a.registeredAt || Number.MAX_SAFE_INTEGER;
       const bTime = b.activatedAt || b.registeredAt || Number.MAX_SAFE_INTEGER;
       if (aTime !== bTime) return aTime - bTime;
       return a.email.localeCompare(b.email);
     });
-  }, [uniportDrillSessions, mergedStudents, activationOrderByEmail, todayDateKey]);
+  }, [uniportDrillSessions]);
 
   const uniportDrillsTodayCount = useMemo(() => {
-    return uniportDrillSessions.filter(
-      (s) => s.createdAtMs > 0 && getTodayDateKey(new Date(s.createdAtMs)) === todayDateKey
-    ).length;
-  }, [uniportDrillSessions, todayDateKey]);
+    return uniportDrillSessions.filter((s) => s.isToday).length;
+  }, [uniportDrillSessions]);
 
-  const uniportStudentsTodayCount = useMemo(() => {
-    return uniportStudentGroups.filter((g) => g.hasTodayTest).length;
-  }, [uniportStudentGroups]);
-
-  const uniportAvgPercentage = useMemo(() => {
+  const uniportAvgScoreOver100 = useMemo(() => {
     if (uniportDrillSessions.length === 0) return 0;
-    const sum = uniportDrillSessions.reduce((acc, s) => acc + (s.percentage || 0), 0);
+    const sum = uniportDrillSessions.reduce((acc, s) => acc + (s.scoreOver100 || 0), 0);
     return Math.round(sum / uniportDrillSessions.length);
   }, [uniportDrillSessions]);
+
+  const filteredUniportDrillLogs = useMemo(() => {
+    return uniportDrillSessions.filter((session) => {
+      if (uniportDrillFilter === 'today' && !session.isToday) {
+        return false;
+      }
+      if (searchUniportDrill.trim()) {
+        const q = searchUniportDrill.toLowerCase().trim();
+        return (
+          (session.studentName || '').toLowerCase().includes(q) ||
+          (session.studentEmail || '').toLowerCase().includes(q) ||
+          (session.testTitle || '').toLowerCase().includes(q) ||
+          (session.subject || '').toLowerCase().includes(q) ||
+          (session.testType || '').toLowerCase().includes(q) ||
+          (session.subjectScores || []).some((ss) => (ss.subject || '').toLowerCase().includes(q))
+        );
+      }
+      return true;
+    });
+  }, [uniportDrillSessions, uniportDrillFilter, searchUniportDrill]);
 
   const filteredUniportStudentGroups = useMemo(() => {
     return uniportStudentGroups.filter((group) => {
@@ -1068,23 +1168,137 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
     }
   };
 
-  // Broadcast announcement
-  const handleBroadcastAnnouncement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!broadcastTitle.trim() || !broadcastContent.trim()) return;
-    setIsBroadcasting(true);
-    try {
-      await createAdminAnnouncement(broadcastTitle.trim(), broadcastContent.trim());
-      setBroadcastTitle('');
-      setBroadcastContent('');
-      setActionFeedback('Official JAMB announcement broadcasted to all students successfully!');
-      setTimeout(() => setActionFeedback(null), 4000);
-    } catch (err) {
-      console.error('Failed to broadcast:', err);
-    } finally {
-      setIsBroadcasting(false);
-    }
-  };
+  // Live referral analytics computed from Firestore users (referralCode & referredByCode) + activation status
+  const referralAnalytics = useMemo(() => {
+    const activationByEmail = new Map<string, boolean>();
+    mergedStudents.forEach((s) => {
+      if (s.email) {
+        activationByEmail.set(s.email.toLowerCase().trim(), Boolean(s.isActivated));
+      }
+    });
+
+    const ownerByCode = new Map<
+      string,
+      {
+        id: string;
+        fullName: string;
+        email: string;
+        referralCode: string;
+        isActivated: boolean;
+        registeredAt?: number;
+      }
+    >();
+
+    students.forEach((u) => {
+      const code = String(u.referralCode || '').trim().toUpperCase();
+      if (!code) return;
+      const emailKey = (u.email || '').toLowerCase().trim();
+      ownerByCode.set(code, {
+        id: u.id,
+        fullName: u.fullName || (emailKey ? emailKey.split('@')[0] : 'Student'),
+        email: emailKey,
+        referralCode: code,
+        isActivated: Boolean(u.isActivated || (emailKey && activationByEmail.get(emailKey))),
+        registeredAt: u.registeredAt,
+      });
+    });
+
+    const referredByCodeMap = new Map<
+      string,
+      Array<{
+        id: string;
+        fullName: string;
+        email: string;
+        isActivated: boolean;
+        registeredAt?: number;
+      }>
+    >();
+
+    students.forEach((u) => {
+      const refCode = String(u.referredByCode || '').trim().toUpperCase();
+      if (!refCode) return;
+      const emailKey = (u.email || '').toLowerCase().trim();
+      const list = referredByCodeMap.get(refCode) || [];
+      list.push({
+        id: u.id,
+        fullName: u.fullName || (emailKey ? emailKey.split('@')[0] : 'Student'),
+        email: emailKey,
+        isActivated: Boolean(u.isActivated || (emailKey && activationByEmail.get(emailKey))),
+        registeredAt: u.registeredAt,
+      });
+      referredByCodeMap.set(refCode, list);
+    });
+
+    const allCodeHolders = Array.from(ownerByCode.values())
+      .map((owner) => {
+        const referredUsers = (referredByCodeMap.get(owner.referralCode) || []).sort(
+          (a, b) => (b.registeredAt || 0) - (a.registeredAt || 0)
+        );
+        const activatedReferralCount = referredUsers.filter((r) => r.isActivated).length;
+        return {
+          ...owner,
+          referralCount: referredUsers.length,
+          activatedReferralCount,
+          referredUsers,
+        };
+      })
+      .sort((a, b) => {
+        if (b.referralCount !== a.referralCount) return b.referralCount - a.referralCount;
+        if (b.activatedReferralCount !== a.activatedReferralCount) {
+          return b.activatedReferralCount - a.activatedReferralCount;
+        }
+        return a.fullName.localeCompare(b.fullName);
+      });
+
+    const activeReferrers = allCodeHolders.filter((r) => r.referralCount > 0);
+
+    const unmatchedCodes = Array.from(referredByCodeMap.entries())
+      .filter(([code]) => !ownerByCode.has(code))
+      .map(([code, referredUsers]) => ({
+        referralCode: code,
+        referralCount: referredUsers.length,
+        activatedReferralCount: referredUsers.filter((r) => r.isActivated).length,
+        referredUsers: [...referredUsers].sort((a, b) => (b.registeredAt || 0) - (a.registeredAt || 0)),
+      }))
+      .sort((a, b) => b.referralCount - a.referralCount);
+
+    const totalReferralsCount = Array.from(referredByCodeMap.values()).reduce(
+      (sum, list) => sum + list.length,
+      0
+    );
+    const matchedReferralsCount = activeReferrers.reduce((sum, r) => sum + r.referralCount, 0);
+    const activatedReferralsCount = Array.from(referredByCodeMap.values()).reduce(
+      (sum, list) => sum + list.filter((u) => u.isActivated).length,
+      0
+    );
+
+    return {
+      allCodeHolders,
+      activeReferrers,
+      unmatchedCodes,
+      totalReferralsCount,
+      matchedReferralsCount,
+      activatedReferralsCount,
+    };
+  }, [students, mergedStudents]);
+
+  const filteredReferrers = useMemo(() => {
+    const base =
+      referralFilter === 'active'
+        ? referralAnalytics.activeReferrers
+        : referralAnalytics.allCodeHolders;
+    if (!searchReferrals.trim()) return base;
+    const q = searchReferrals.toLowerCase().trim();
+    return base.filter(
+      (r) =>
+        r.fullName.toLowerCase().includes(q) ||
+        r.email.toLowerCase().includes(q) ||
+        r.referralCode.toLowerCase().includes(q) ||
+        r.referredUsers.some(
+          (u) => u.fullName.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)
+        )
+    );
+  }, [referralAnalytics, referralFilter, searchReferrals]);
 
   // ==========================================
   // ACCESS CONTROL GATE (If not authorized)
@@ -1609,7 +1823,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
           {[
             { id: 'overview', label: 'Overview & Metrics', icon: BarChart3 },
             { id: 'sessions', label: `Live Sessions (${liveOnlineCount})`, icon: Activity },
-            { id: 'uniportDrills', label: `UNIPORT Basic Drills (${uniportStudentGroups.length})`, icon: FileText },
+            { id: 'uniportDrills', label: `UNIPORT Basic Drills (${uniportDrillSessions.length})`, icon: FileText },
+            { id: 'referrals', label: `Referrals (${referralAnalytics.activeReferrers.length})`, icon: Share2 },
             { id: 'students', label: `Students & Licensing (${totalStudentsCount})`, icon: Users },
             { id: 'tests', label: `CBT Test Logs (${totalTestsCount})`, icon: Award },
             { id: 'questions', label: 'Curriculum & Question Bank', icon: BookOpen },
@@ -1691,50 +1906,61 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                 </form>
               </div>
 
-              {/* Broadcast Official Announcement */}
-              <div className="p-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-3">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 rounded-xl">
-                    <Send className="w-5 h-5" />
+              {/* Clickable Referring Accounts & Referrals Launcher Card */}
+              <button
+                type="button"
+                onClick={() => setActiveTab('referrals')}
+                className="p-5 text-left bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 hover:border-indigo-500 shadow-2xs space-y-4 transition-all cursor-pointer group flex flex-col justify-between"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="p-2.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 rounded-xl shrink-0">
+                      <Share2 className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                        Referring Accounts &amp; Referrals
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        View all accounts actively referring students and each referrer&apos;s total referral count.
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                      Broadcast Official JAMB Update
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      Post an executive advisory visible on every student's Your Feed tab.
-                    </p>
+                  <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-indigo-600 group-hover:translate-x-0.5 transition-all shrink-0 mt-1" />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Referrers
+                    </span>
+                    <span className="text-lg font-black text-indigo-600 dark:text-indigo-400">
+                      {referralAnalytics.activeReferrers.length}
+                    </span>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Referrals
+                    </span>
+                    <span className="text-lg font-black text-emerald-600 dark:text-emerald-400">
+                      {referralAnalytics.totalReferralsCount}
+                    </span>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-800">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      Codes Issued
+                    </span>
+                    <span className="text-lg font-black text-slate-900 dark:text-white">
+                      {referralAnalytics.allCodeHolders.length}
+                    </span>
                   </div>
                 </div>
 
-                <form onSubmit={handleBroadcastAnnouncement} className="space-y-2">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Announcement Title (e.g. JAMB 2026 Novel Examination Strategy)"
-                    value={broadcastTitle}
-                    onChange={(e) => setBroadcastTitle(e.target.value)}
-                    className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                  />
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      required
-                      placeholder="Advisory message body..."
-                      value={broadcastContent}
-                      onChange={(e) => setBroadcastContent(e.target.value)}
-                      className="flex-1 px-3.5 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                    />
-                    <button
-                      type="submit"
-                      disabled={isBroadcasting}
-                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
-                    >
-                      {isBroadcasting ? 'Publishing...' : 'Broadcast'}
-                    </button>
-                  </div>
-                </form>
-              </div>
+                <div className="flex items-center justify-between text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                  <span>Click to open full Referrals list &amp; counts</span>
+                  <span className="group-hover:underline">View Referrals &rarr;</span>
+                </div>
+              </button>
             </div>
 
             {/* Recent Registrations Table Sneak-Peek */}
@@ -2067,107 +2293,308 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
           </div>
         )}
 
-        {/* TAB: UNIPORT BASIC TEST DRILLS (GROUPED BY ADMIN-ACTIVATED STUDENTS WHO HAVE TAKEN TESTS) */}
+        {/* TAB: UNIPORT BASIC TEST DRILLS (OVER 100 — ACTIVATED ACCOUNTS' SUBMITTED BASIC DRILLS) */}
         {activeTab === 'uniportDrills' && (
           <div className="space-y-4">
-            {/* Summary Strip */}
+            {/* Interactive Summary Strip */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setUniportDrillViewMode('logs');
+                  setUniportDrillFilter('all');
+                  uniportResultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className={`p-4 text-left bg-white dark:bg-slate-900 rounded-2xl border shadow-2xs space-y-1 cursor-pointer transition-all group ${
+                  uniportDrillViewMode === 'logs' && uniportDrillFilter === 'all'
+                    ? 'border-emerald-500 ring-2 ring-emerald-500/15'
+                    : 'border-slate-200/80 dark:border-slate-800 hover:border-emerald-500'
+                }`}
+              >
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
-                  Activated Students Tested
+                  Basic Drill Results
                 </span>
                 <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
-                  {uniportStudentGroups.length} <span className="text-sm font-bold text-slate-400">/ {activatedCount}</span>
-                </div>
-                <span className="text-[11px] text-slate-500">Out of {activatedCount} admin-activated accounts</span>
-              </div>
-
-              <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
-                  Total Scores Recorded
-                </span>
-                <div className="text-2xl font-black text-slate-900 dark:text-white">
                   {uniportDrillSessions.length}
                 </div>
-                <span className="text-[11px] text-slate-500">Grouped under each student below</span>
-              </div>
+                <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold group-hover:underline block">
+                  Basic Test Drills (/100) · View logs &rarr;
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setUniportDrillViewMode('students');
+                  setUniportDrillFilter('all');
+                  uniportResultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className={`p-4 text-left bg-white dark:bg-slate-900 rounded-2xl border shadow-2xs space-y-1 cursor-pointer transition-all group ${
+                  uniportDrillViewMode === 'students' && uniportDrillFilter === 'all'
+                    ? 'border-emerald-500 ring-2 ring-emerald-500/15'
+                    : 'border-slate-200/80 dark:border-slate-800 hover:border-emerald-500'
+                }`}
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                  Students Tested
+                </span>
+                <div className="text-2xl font-black text-slate-900 dark:text-white">
+                  {uniportStudentGroups.length}
+                </div>
+                <span className="text-[11px] text-slate-500 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 block">
+                  of {activatedCount} activated · Ordered #1 &rarr; #{activatedCount}
+                </span>
+              </button>
 
               <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
                   Average Score
                 </span>
                 <div className="text-2xl font-black text-indigo-600 dark:text-indigo-400">
-                  {uniportAvgPercentage}%
+                  {uniportAvgScoreOver100}
+                  <span className="text-sm font-bold text-slate-400"> / 100</span>
                 </div>
-                <span className="text-[11px] text-slate-500">Across all activated students&apos; tests</span>
+                <span className="text-[11px] text-slate-500">
+                  Across activated Basic Test Drill submissions
+                </span>
               </div>
 
-              <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-emerald-500/30 shadow-2xs space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setUniportDrillFilter('today');
+                  uniportResultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+                className={`p-4 text-left bg-white dark:bg-slate-900 rounded-2xl border shadow-2xs space-y-1 cursor-pointer transition-all group ${
+                  uniportDrillFilter === 'today'
+                    ? 'border-emerald-500 ring-2 ring-emerald-500/15'
+                    : 'border-emerald-500/30 hover:border-emerald-500'
+                }`}
+              >
                 <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block">
-                  Scores Added Today
+                  Submitted Today
                 </span>
                 <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
                   {uniportDrillsTodayCount}
                 </div>
-                <span className="text-[11px] text-slate-500">Future scores auto-add under each student</span>
-              </div>
+                <span className="text-[11px] text-slate-500 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 block">
+                  Updates live as students submit drills
+                </span>
+              </button>
             </div>
 
-            {/* Activated Students & Their Stacked Test Scores */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+            {/* Real-Time Basic Drill Results Panel (Over 100 — CBT Test Logs Style + Grouped by Student View) */}
+            <div
+              ref={uniportResultsRef}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-4"
+            >
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
-                    <FileText className="w-4 h-4 text-emerald-600" />
-                    <span>
-                      UNIPORT Basic Test Drill Results ({filteredUniportStudentGroups.length}{' '}
-                      {filteredUniportStudentGroups.length === 1 ? 'student' : 'students'} ·{' '}
-                      {filteredUniportScoresCount} {filteredUniportScoresCount === 1 ? 'score' : 'scores'})
-                    </span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <FileText className="w-4 h-4 text-emerald-600" />
+                      <span>
+                        {uniportDrillViewMode === 'logs'
+                          ? `Real-Time Basic Drill Exam Logs (${filteredUniportDrillLogs.length})`
+                          : `Activated Accounts Tested (${filteredUniportStudentGroups.length} ${
+                              filteredUniportStudentGroups.length === 1 ? 'account' : 'accounts'
+                            } · ${filteredUniportScoresCount} ${
+                              filteredUniportScoresCount === 1 ? 'result' : 'results'
+                            })`}
+                      </span>
+                    </h3>
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-800">
                       <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                      UNIPORT Basic Drills Only
+                      Graded Over 100 · Live Sync
                     </span>
-                  </h3>
+                  </div>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Strictly UNIPORT Basic Test Drills taken by your activated Basic accounts — excluding regular JAMB mocks. Each student&apos;s scores appear under their name and future drill scores stack automatically underneath.
+                    Basic Test Drills (graded over 100) submitted by activated accounts. JAMB CBT Simulator exams (graded over 400) are recorded under CBT Test Logs.
                   </p>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
+                  {/* View Toggle: Test Logs Table vs Grouped by Activated Student */}
+                  <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setUniportDrillViewMode('logs')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        uniportDrillViewMode === 'logs'
+                          ? 'bg-emerald-600 text-white shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Test Logs ({filteredUniportDrillLogs.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUniportDrillViewMode('students')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        uniportDrillViewMode === 'students'
+                          ? 'bg-emerald-600 text-white shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      By Student ({filteredUniportStudentGroups.length})
+                    </button>
+                  </div>
+
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
                     <input
                       type="text"
-                      placeholder="Search activated student or test..."
+                      placeholder="Search student, email, or drill..."
                       value={searchUniportDrill}
                       onChange={(e) => setSearchUniportDrill(e.target.value)}
-                      className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-56"
+                      className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-52 focus:outline-none focus:border-emerald-500"
                     />
                   </div>
 
                   <select
                     value={uniportDrillFilter}
-                    onChange={(e) => setUniportDrillFilter(e.target.value as any)}
+                    onChange={(e) => setUniportDrillFilter(e.target.value as 'all' | 'today')}
                     className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white cursor-pointer"
                   >
-                    <option value="all">All Activated Students ({uniportStudentGroups.length})</option>
-                    <option value="today">Tested Today ({uniportStudentsTodayCount})</option>
+                    <option value="all">All Submissions ({uniportDrillSessions.length})</option>
+                    <option value="today">Submitted Today ({uniportDrillsTodayCount})</option>
                   </select>
                 </div>
               </div>
 
-              {filteredUniportStudentGroups.length === 0 ? (
+              {uniportDrillViewMode === 'logs' ? (
+                /* CBT Test Logs Style Live Table for Basic Test Drills (Over 100) */
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2.5 px-3 font-semibold">Basic Drill Title / Date</th>
+                        <th className="py-2.5 px-3 font-semibold">Activated Account (Name &amp; Email)</th>
+                        <th className="py-2.5 px-3 font-semibold">Raw Score</th>
+                        <th className="py-2.5 px-3 font-semibold">Basic Score (/100)</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Duration</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredUniportDrillLogs.map((session) => {
+                        const mins = Math.floor((session.timeSpentSeconds || 0) / 60);
+                        const secs = (session.timeSpentSeconds || 0) % 60;
+                        return (
+                          <tr
+                            key={session.id}
+                            className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors"
+                          >
+                            <td className="py-3 px-3">
+                              <span className="font-bold text-slate-900 dark:text-white block">
+                                {session.testTitle}
+                              </span>
+                              <div className="flex items-center gap-2 flex-wrap mt-0.5 text-[11px] text-slate-500">
+                                <span className="capitalize">Basic Test Drill</span>
+                                {session.createdAtMs > 0 && (
+                                  <span>
+                                    ·{' '}
+                                    {new Date(session.createdAtMs).toLocaleDateString([], {
+                                      month: 'short',
+                                      day: 'numeric',
+                                      year: 'numeric',
+                                    })}{' '}
+                                    {new Date(session.createdAtMs).toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                )}
+                                {session.isToday && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">
+                                    Today
+                                  </span>
+                                )}
+                              </div>
+                              {session.subjectScores && session.subjectScores.length > 0 && (
+                                <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                                  {session.subjectScores.map((ss, idx) => (
+                                    <span
+                                      key={`${session.id}_${idx}`}
+                                      className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-medium"
+                                    >
+                                      {ss.subject}:{' '}
+                                      <strong className="text-slate-800 dark:text-slate-100">
+                                        {ss.correct ?? ss.score ?? 0}/{ss.total ?? 100}
+                                      </strong>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="py-3 px-3">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {session.activationOrder && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-mono font-black text-[10px]">
+                                    #{session.activationOrder}
+                                  </span>
+                                )}
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {session.studentName}
+                                </span>
+                                <span className="px-1.5 py-0.5 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 rounded font-bold text-[10px] inline-flex items-center gap-0.5">
+                                  <CheckCircle className="w-2.5 h-2.5" /> Activated
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-slate-500 font-mono block mt-0.5">
+                                {session.studentEmail}
+                              </span>
+                            </td>
+
+                            <td className="py-3 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                              <span className="font-semibold">
+                                {session.score} / {session.totalQuestions}
+                              </span>{' '}
+                              <span className="text-slate-500">({session.percentage}%)</span>
+                            </td>
+
+                            <td className="py-3 px-3 whitespace-nowrap">
+                              <span
+                                className={`font-black text-sm ${
+                                  session.scoreOver100 >= 50
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                              >
+                                {session.scoreOver100}
+                              </span>
+                              <span className="text-[10px] text-slate-400"> / 100</span>
+                            </td>
+
+                            <td className="py-3 px-3 text-right text-slate-500 whitespace-nowrap">
+                              {mins}m {secs}s
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filteredUniportDrillLogs.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-center text-slate-400 text-xs">
+                            {uniportDrillSessions.length === 0
+                              ? 'No Basic Test Drill results (over 100) have been submitted by activated accounts yet. JAMB CBT Simulator exams (over 400) are recorded under CBT Test Logs; Basic Test Drills appear here automatically in real time.'
+                              : 'No Basic Test Drill logs match your current search or filter.'}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              ) : filteredUniportStudentGroups.length === 0 ? (
                 <div className="py-12 text-center text-slate-400 text-xs">
                   {uniportStudentGroups.length === 0
-                    ? 'No activated Basic account has completed a UNIPORT Basic Test Drill yet. As soon as an activated Basic student finishes a UNIPORT Basic Test Drill, their name and scores will appear here automatically and future scores will stack under them.'
-                    : 'No activated students match your current search or filter.'}
+                    ? 'No activated accounts have submitted a Basic Test Drill (over 100) yet. Every Basic Test Drill submitted by an activated account will appear here automatically in real time.'
+                    : 'No activated accounts match your current search or filter.'}
                 </div>
               ) : (
                 <div className="space-y-4">
                   {filteredUniportStudentGroups.map((group) => (
                     <div
-                      key={group.email}
+                      key={group.groupKey}
                       className="rounded-2xl border border-slate-200/90 dark:border-slate-800 overflow-hidden bg-slate-50/40 dark:bg-slate-950/30"
                     >
                       {/* Student Header */}
@@ -2183,7 +2610,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                               {group.fullName}
                             </span>
                             <span className="px-2 py-0.5 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 rounded font-bold text-[10px] inline-flex items-center gap-1">
-                              <CheckCircle className="w-3 h-3" /> Admin Activated
+                              <CheckCircle className="w-3 h-3" /> Activated Basic
                             </span>
                             {group.hasTodayTest && (
                               <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-black uppercase">
@@ -2192,10 +2619,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                             )}
                           </div>
                           <div className="flex items-center gap-2.5 flex-wrap text-[11px] text-slate-500">
-                            <span className="font-mono">{group.email}</span>
+                            <span className="font-mono">{group.email || 'No email recorded'}</span>
                             {group.activatedAt && (
                               <span className="text-[10px] text-slate-500">
-                                · Activated {new Date(group.activatedAt).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}
+                                · Activated{' '}
+                                {new Date(group.activatedAt).toLocaleDateString([], {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  year: 'numeric',
+                                })}
                               </span>
                             )}
                             {group.countdown && (
@@ -2208,21 +2640,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
 
                         <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
                           <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center">
-                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Tests Taken</span>
+                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Drills Taken</span>
                             <span className="text-xs font-black text-slate-900 dark:text-white">
                               {group.sessions.length}
                             </span>
                           </div>
                           <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center">
                             <span className="text-[10px] uppercase font-bold text-slate-400 block">Best Score</span>
-                            <span className={`text-xs font-black ${group.bestScaledScore >= 250 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
-                              {group.bestScaledScore}/400 ({group.bestPercentage}%)
+                            <span
+                              className={`text-xs font-black ${
+                                group.bestScoreOver100 >= 50
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {group.bestScoreOver100}/100
                             </span>
                           </div>
                           <div className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-center">
                             <span className="text-[10px] uppercase font-bold text-slate-400 block">Latest Score</span>
                             <span className="text-xs font-black text-indigo-600 dark:text-indigo-400">
-                              {group.latestScaledScore}/400
+                              {group.latestScoreOver100}/100
                             </span>
                           </div>
                         </div>
@@ -2235,9 +2673,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                             <tr>
                               <th className="py-2 px-3 font-semibold w-20">Attempt</th>
                               <th className="py-2 px-3 font-semibold">Date &amp; Time</th>
-                              <th className="py-2 px-3 font-semibold">Test &amp; Subjects</th>
+                              <th className="py-2 px-3 font-semibold">Basic Drill &amp; Subjects</th>
                               <th className="py-2 px-3 font-semibold">Raw Score</th>
-                              <th className="py-2 px-3 font-semibold">Scaled (/400)</th>
+                              <th className="py-2 px-3 font-semibold">Score (/100)</th>
                               <th className="py-2 px-3 font-semibold text-right">Duration</th>
                             </tr>
                           </thead>
@@ -2296,7 +2734,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                                           >
                                             {ss.subject}:{' '}
                                             <strong className="text-slate-800 dark:text-slate-100">
-                                              {ss.correct ?? ss.score ?? 0}/{ss.total ?? 40}
+                                              {ss.correct ?? ss.score ?? 0}/{ss.total ?? 100}
                                             </strong>
                                           </span>
                                         ))}
@@ -2324,14 +2762,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                                   <td className="py-2.5 px-3 whitespace-nowrap">
                                     <span
                                       className={`font-black text-sm ${
-                                        session.scaledScore >= 250
+                                        session.scoreOver100 >= 50
                                           ? 'text-emerald-600 dark:text-emerald-400'
                                           : 'text-amber-600 dark:text-amber-400'
                                       }`}
                                     >
-                                      {session.scaledScore}
+                                      {session.scoreOver100}
                                     </span>
-                                    <span className="text-[10px] text-slate-400"> / 400</span>
+                                    <span className="text-[10px] text-slate-400"> / 100</span>
                                   </td>
 
                                   <td className="py-2.5 px-3 text-right text-slate-500 whitespace-nowrap">
@@ -2348,6 +2786,309 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* TAB: REFERRING ACCOUNTS & REFERRAL COUNTS */}
+        {activeTab === 'referrals' && (
+          <div className="space-y-4">
+            {/* Summary Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <button
+                type="button"
+                onClick={() => setReferralFilter('active')}
+                className={`p-4 text-left bg-white dark:bg-slate-900 rounded-2xl border shadow-2xs space-y-1 cursor-pointer transition-all ${
+                  referralFilter === 'active'
+                    ? 'border-indigo-500 ring-2 ring-indigo-500/15'
+                    : 'border-slate-200/80 dark:border-slate-800 hover:border-indigo-500'
+                }`}
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                  Referring Accounts
+                </span>
+                <div className="text-2xl font-black text-indigo-600 dark:text-indigo-400">
+                  {referralAnalytics.activeReferrers.length}
+                </div>
+                <span className="text-[11px] text-slate-500 block">
+                  Accounts with 1 or more referrals
+                </span>
+              </button>
+
+              <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                  Total Referrals
+                </span>
+                <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400">
+                  {referralAnalytics.totalReferralsCount}
+                </div>
+                <span className="text-[11px] text-slate-500 block">
+                  {referralAnalytics.matchedReferralsCount} matched to account codes
+                </span>
+              </div>
+
+              <div className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-2xs space-y-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                  Activated Referrals
+                </span>
+                <div className="text-2xl font-black text-slate-900 dark:text-white">
+                  {referralAnalytics.activatedReferralsCount}
+                </div>
+                <span className="text-[11px] text-slate-500 block">
+                  Referred accounts with active Basic access
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setReferralFilter('allCodes')}
+                className={`p-4 text-left bg-white dark:bg-slate-900 rounded-2xl border shadow-2xs space-y-1 cursor-pointer transition-all ${
+                  referralFilter === 'allCodes'
+                    ? 'border-indigo-500 ring-2 ring-indigo-500/15'
+                    : 'border-slate-200/80 dark:border-slate-800 hover:border-indigo-500'
+                }`}
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                  All Referral Codes
+                </span>
+                <div className="text-2xl font-black text-slate-900 dark:text-white">
+                  {referralAnalytics.allCodeHolders.length}
+                </div>
+                <span className="text-[11px] text-slate-500 block">
+                  Accounts that have generated a referral code
+                </span>
+              </button>
+            </div>
+
+            {/* Main Referring Accounts Table */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Share2 className="w-4 h-4 text-indigo-600" />
+                      <span>
+                        {referralFilter === 'active'
+                          ? `Referring Accounts Leaderboard (${filteredReferrers.length})`
+                          : `All Accounts With Referral Codes (${filteredReferrers.length})`}
+                      </span>
+                    </h3>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-800">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      Live Cloud Sync
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Ranked by total number of referrals — updates automatically as new students register with a referral code.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setReferralFilter('active')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        referralFilter === 'active'
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Referring Only ({referralAnalytics.activeReferrers.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReferralFilter('allCodes')}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                        referralFilter === 'allCodes'
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      All Code Holders ({referralAnalytics.allCodeHolders.length})
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Search account, email, or code..."
+                      value={searchReferrals}
+                      onChange={(e) => setSearchReferrals(e.target.value)}
+                      className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white w-56 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-2.5 px-3 font-semibold w-16">Rank</th>
+                      <th className="py-2.5 px-3 font-semibold">Referring Account</th>
+                      <th className="py-2.5 px-3 font-semibold">Referral Code</th>
+                      <th className="py-2.5 px-3 font-semibold">Referrals</th>
+                      <th className="py-2.5 px-3 font-semibold">Referred Students</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredReferrers.map((ref, idx) => {
+                      const isExpanded = expandedReferrerCode === ref.referralCode;
+                      return (
+                        <tr
+                          key={ref.id}
+                          className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40 transition-colors align-top"
+                        >
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md font-mono font-black text-[11px] ${
+                                idx === 0 && ref.referralCount > 0
+                                  ? 'bg-amber-500 text-white'
+                                  : ref.referralCount > 0
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                              }`}
+                            >
+                              #{idx + 1}
+                            </span>
+                          </td>
+
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-bold text-slate-900 dark:text-white">
+                                {ref.fullName}
+                              </span>
+                              {ref.isActivated && (
+                                <span className="px-1.5 py-0.5 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 rounded font-bold text-[10px] inline-flex items-center gap-0.5">
+                                  <CheckCircle className="w-2.5 h-2.5" /> Activated
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-slate-500 font-mono block mt-0.5">
+                              {ref.email || 'No email'}
+                            </span>
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <span className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800 font-mono font-bold text-xs">
+                              {ref.referralCode}
+                            </span>
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`text-base font-black ${
+                                  ref.referralCount > 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {ref.referralCount}
+                              </span>
+                              <span className="text-[11px] text-slate-500">
+                                {ref.referralCount === 1 ? 'referral' : 'referrals'}
+                              </span>
+                            </div>
+                            {ref.activatedReferralCount > 0 && (
+                              <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 block">
+                                {ref.activatedReferralCount} activated
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3">
+                            {ref.referredUsers.length === 0 ? (
+                              <span className="text-[11px] text-slate-400">No referrals yet</span>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {(isExpanded ? ref.referredUsers : ref.referredUsers.slice(0, 3)).map((u) => (
+                                  <div
+                                    key={u.id}
+                                    className="flex items-center gap-2 flex-wrap text-[11px]"
+                                  >
+                                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                      {u.fullName}
+                                    </span>
+                                    <span className="font-mono text-slate-500">{u.email}</span>
+                                    {u.isActivated && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold">
+                                        Activated
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                                {ref.referredUsers.length > 3 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedReferrerCode(isExpanded ? null : ref.referralCode)
+                                    }
+                                    className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                                  >
+                                    {isExpanded
+                                      ? 'Show less'
+                                      : `+${ref.referredUsers.length - 3} more referred accounts`}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {filteredReferrers.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-slate-400 text-xs">
+                          {referralFilter === 'active'
+                            ? 'No accounts have referred a student yet, or none match your search. Switch to "All Code Holders" to view everyone with a referral code.'
+                            : 'No referral code holders match your search.'}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Unmatched / Custom Referral Codes Entered at Sign-up */}
+            {referralAnalytics.unmatchedCodes.length > 0 && (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-3">
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Unmatched Referral Codes Used ({referralAnalytics.unmatchedCodes.length})
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Referral codes entered by new students that are not linked to a registered referrer&apos;s code yet.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {referralAnalytics.unmatchedCodes.map((entry) => (
+                    <div
+                      key={entry.referralCode}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono font-bold text-xs text-slate-800 dark:text-slate-100">
+                          Code: {entry.referralCode}
+                        </span>
+                        <span className="text-xs font-black text-indigo-600 dark:text-indigo-400">
+                          {entry.referralCount} {entry.referralCount === 1 ? 'signup' : 'signups'}
+                        </span>
+                      </div>
+                      <div className="space-y-0.5">
+                        {entry.referredUsers.map((u) => (
+                          <div key={u.id} className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                            {u.fullName} <span className="text-slate-400 font-mono">({u.email})</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -2506,7 +3247,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
           </div>
         )}
 
-        {/* TAB 3: CBT TEST LOGS & ATTEMPTS */}
+        {/* TAB 3: CBT TEST LOGS & ATTEMPTS (JAMB CBT SIMULATOR — GRADED OVER 400) */}
         {activeTab === 'tests' && (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2 border-b border-slate-100 dark:border-slate-800">
@@ -2514,7 +3255,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                 <div className="flex items-center gap-2">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <Award className="w-4 h-4 text-purple-600" />
-                    <span>Real-Time Student Exam Logs ({testResults.length})</span>
+                    <span>Real-Time Student Exam Logs ({cbtSimulatorResults.length})</span>
                   </h3>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-800">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
@@ -2522,7 +3263,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Synchronized live from student CBT exam sessions and diagnostic practices.
+                  Synchronized live from JAMB CBT Simulator exams (graded over 400). Basic Test Drills (graded over 100) are recorded under UNIPORT Basic Drills.
                 </p>
               </div>
 
@@ -2565,7 +3306,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredTests.map((t) => {
-                    const scaled = Math.round((t.score / (t.totalQuestions || 1)) * 400);
+                    const scaled =
+                      typeof t.jambScore === 'number'
+                        ? t.jambScore
+                        : Math.round((t.score / (t.totalQuestions || 1)) * 400);
                     return (
                       <tr key={t.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
                         <td className="py-3 px-3">
@@ -2598,8 +3342,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onNavigateHome }
                   {filteredTests.length === 0 && (
                     <tr>
                       <td colSpan={5} className="py-8 text-center text-slate-400 text-xs">
-                        {testResults.length === 0
-                          ? 'No CBT tests submitted yet. When students submit practice exams or when you click "Simulate Test", records appear here.'
+                        {cbtSimulatorResults.length === 0
+                          ? 'No JAMB CBT Simulator exams submitted yet. When students submit exams over 400 or when you click "Simulate Test", records appear here.'
                           : 'No test records matching your search filter.'}
                       </td>
                     </tr>

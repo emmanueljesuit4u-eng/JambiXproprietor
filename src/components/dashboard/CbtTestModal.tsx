@@ -338,6 +338,14 @@ export const CbtTestModal: React.FC<CbtTestModalProps> = ({
           score: grade.totalRawCorrect, // Conforms strictly to score <= totalQuestions rule
           totalQuestions: grade.totalQuestions,
           percentage: grade.overallPercentage,
+          jambScore: grade.totalJambScore,
+          subjectScores: grade.subjectBreakdowns.map((b) => ({
+            subject: b.subject,
+            score: b.jambScaledScore,
+            correct: b.correct,
+            total: b.total,
+            percentage: b.percentage,
+          })),
           timeSpentSeconds: timeSpent > 0 ? timeSpent : 180,
         });
         synced = true;
